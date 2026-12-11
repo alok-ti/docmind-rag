@@ -4,6 +4,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any, Iterator, Literal
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
@@ -99,6 +100,30 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.get('/api/v1/benchmarks')
+def benchmarks():
+    path = Path(__file__).resolve().parent / 'data' / 'benchmarks.json'
+    try:
+        artifact = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(artifact, dict):
+            raise ValueError('Benchmark artifact is not an object')
+    except (OSError, ValueError):
+        logger.warning('Benchmark artifact missing or invalid')
+        artifact = {'schema_version': 1, 'status': 'not_run', 'strategies': {}, 'scale': None}
+    settings = get_settings()
+    live = {'total_documents': None, 'total_chunks': None, 'embedding_model': settings.gemini_embedding_model,
+            'chat_model': settings.gemini_chat_model, 'contextual_retrieval_enabled': settings.enable_contextual_retrieval}
+    try:
+        with connect() as conn, conn.cursor() as cur:
+            cur.execute('SELECT (SELECT count(*) FROM documents), (SELECT count(*) FROM chunks)')
+            live['total_documents'], live['total_chunks'] = cur.fetchone()
+        status = 'ok'
+    except Exception:
+        logger.warning('Live benchmark counts unavailable', exc_info=True)
+        status = 'unavailable'
+    return {**artifact, 'live': live, 'live_status': status}
+
 
 @app.get('/api/v1/documents')
 def documents():

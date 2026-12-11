@@ -3,11 +3,26 @@ export type Source = {
   citation: number; chunk_id: number; document_id: number; chunk_index: number;
   document_title: string; source_type: string; section_heading: string | null;
   page_number: number | null; content: string; char_start: number; char_end: number;
-  similarity?: number | null; rerank_score: number | null; rrf_score?: number | null; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; document_metadata: Record<string, unknown>;
+  context_prefix?: string | null; similarity?: number | null; rerank_score: number | null; rrf_score?: number | null; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; document_metadata: Record<string, unknown>;
 };
 export type Telemetry = { latency_ms: number; ttft_ms?: number | null; cache_hit: boolean; retrieval_ms: number; rerank_ms: number; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; rewritten_query?: string | null; refused?: boolean; invalid_citations?: number[] };
 export type HistoryItem = { role: 'user' | 'assistant'; content: string };
 export type ChatPayload = { query: string; document_ids?: number[]; history?: HistoryItem[] };
+
+export type BenchmarkStrategy = {
+  status: 'complete' | 'partial' | 'unavailable'; n: number;
+  recall_at_5: number | null; mrr: number | null; citation_precision: number | null;
+  refusal_accuracy: number | null; p50_retrieval_ms: number | null; p95_retrieval_ms: number | null;
+};
+export type BenchmarkData = {
+  schema_version: number; status: 'not_run' | 'partial' | 'complete'; timestamp: string | null;
+  dataset_size: number | null; total_dataset_size?: number; models?: Record<string, string | number>;
+  methodology?: string; strategies?: Record<string, BenchmarkStrategy>;
+  scale?: { kind?: string; chunks?: number; queries?: number; dimensions?: number; p50_hybrid_retrieval_ms?: number; p95_hybrid_retrieval_ms?: number; note?: string } | null;
+  live?: { total_documents: number | null; total_chunks: number | null; embedding_model: string; chat_model: string; contextual_retrieval_enabled: boolean };
+  live_status?: 'ok' | 'unavailable';
+};
+
 export type StreamHandlers = { sources: (sources: Source[]) => void; token: (text: string) => void; meta: (meta: Telemetry) => void; error: (message: string) => void };
 
 function headers(apiKey: string): HeadersInit { return apiKey ? { 'X-API-Key': apiKey } : {}; }
@@ -27,6 +42,11 @@ export async function getDocuments(apiKey: string, signal?: AbortSignal): Promis
   const response = await fetch('/api/v1/documents', { headers: headers(apiKey), cache: 'no-store', signal });
   await assertOk(response);
   return (await response.json()).documents;
+}
+export async function getBenchmarks(apiKey: string, signal?: AbortSignal): Promise<BenchmarkData> {
+  const response = await fetch('/api/v1/benchmarks', { headers: headers(apiKey), cache: 'no-store', signal });
+  await assertOk(response);
+  return response.json();
 }
 export async function uploadDocument(file: File, apiKey: string): Promise<void> {
   const form = new FormData(); form.append('file', file);

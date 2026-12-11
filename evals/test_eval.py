@@ -40,3 +40,50 @@ def test_invalid_citation_cannot_pass_even_if_judge_says_so():
     verdict = judge(client, 'model', {'question': 'q', 'answerable': True, 'expected_answer': 'a'}, {'answer': 'a [2]', 'sources': [{'content': 'a'}]})
     assert verdict['supported_citation_indices'] == []
     assert verdict['correct_and_grounded'] is False
+
+
+def test_ablation_metrics_are_document_level_and_ignore_unanswerable():
+    from evals.ablation import retrieval_metrics, summarize_ablation
+    case = {'answerable': True, 'reference_documents': ['a.md', 'b.md']}
+    assert retrieval_metrics(case, [{'document_title': 'other'}, {'document_title': 'a'}, {'document_title': 'a'}]) == (.5, .5)
+    assert retrieval_metrics({'answerable': False, 'reference_documents': []}, []) == (None, None)
+    rows = [{'system': 'dense_only', 'available': True, 'recall_at_5': .5, 'mrr': .5, 'retrieval_ms': 10,
+             'refusal_correct': True, 'judge': {'citation_count': 2, 'supported_citation_indices': [0]}}]
+    result = summarize_ablation(rows, 'dense_only', 2)
+    assert result['status'] == 'partial'
+    assert result['recall_at_5'] == .5 and result['citation_precision'] == .5
+    assert summarize_ablation(rows, 'hybrid_rrf_rerank', 2)['status'] == 'unavailable'
+
+
+def test_ablation_artifact_never_labels_missing_reranker_complete(tmp_path):
+    from contextlib import contextmanager
+    from unittest.mock import patch
+    from backend.config import get_settings
+    from evals.ablation import run_ablation
+    class Cursor:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def execute(self, sql): assert sql.startswith('DROP SCHEMA')
+    class Conn:
+        def cursor(self): return Cursor()
+    @contextmanager
+    def connection(): yield Conn()
+    class Client:
+        def __init__(self, **kwargs): pass
+        def close(self): pass
+    source = {'document_title': 'incident-response', 'content': 'Evidence'}
+    case = {'id': 'qa-test', 'question': 'q?', 'answerable': True, 'reference_documents': ['incident-response.md']}
+    verdict = {'citation_count': 1, 'supported_citation_indices': [0], 'clean_refusal': False}
+    def retrieve(schema, mode, question):
+        return ([], False) if mode == 'hybrid_rrf_rerank' else ([source], True)
+    config = get_settings().model_copy(update={'gemini_api_key': 'test'})
+    with patch('evals.ablation.get_settings', return_value=config), patch('evals.ablation.genai.Client', Client), \
+         patch('evals.ablation.setup_index', return_value={'hybrid': 1}), patch('evals.ablation.retrieve_variant', side_effect=retrieve), \
+         patch('evals.ablation.stream_answer', return_value=iter(['Answer [1]'])), \
+         patch('evals.ablation.judge', return_value=verdict), patch('evals.ablation.connect', connection):
+        run_ablation([case], 1, b'dataset', tmp_path / 'details.json', tmp_path / 'benchmarks.json', tmp_path / 'no-scale.json', 'gemini-3.5-flash-lite')
+    output = json.loads((tmp_path / 'benchmarks.json').read_text())
+    assert output['status'] == 'partial'
+    assert output['strategies']['hybrid_rrf_rerank']['status'] == 'unavailable'
+    assert output['strategies']['hybrid_rrf_rerank']['recall_at_5'] is None
+    assert output['strategies']['dense_only']['recall_at_5'] == 1

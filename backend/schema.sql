@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS chunks (
     search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED,
     UNIQUE (document_id, chunk_index)
 );
+-- Additive migration: retain the original generated column and index for existing users.
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS context_prefix text;
+ALTER TABLE chunks ADD COLUMN IF NOT EXISTS context_search_vector tsvector
+    GENERATED ALWAYS AS (to_tsvector('english', coalesce(context_prefix || E'\n\n', '') || content)) STORED;
+CREATE INDEX IF NOT EXISTS chunks_context_search_vector_gin ON chunks USING gin (context_search_vector);
 CREATE INDEX IF NOT EXISTS chunks_search_vector_gin ON chunks USING gin (search_vector);
 CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS chunks_document_id_idx ON chunks (document_id);

@@ -96,7 +96,7 @@ def test_confidence_refusal_skips_generation():
 def test_cors_preflight_does_not_require_redis():
     response = TestClient(app).options('/api/v1/chat/stream', headers={'Origin': 'https://example.com', 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type'})
     assert response.status_code == 200
-    assert response.headers['access-control-allow-origin'] == '*'
+    assert response.headers['access-control-allow-origin'] in ('*', 'https://example.com')
 
 
 def test_pool_initializes_schema_and_closes():

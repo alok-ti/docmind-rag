@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     gemini_chat_model: str = 'gemini-3.5-flash-lite'
     embedding_dimensions: int = Field(default=768, ge=1, le=2000)
     chunk_max_tokens: int = Field(default=500, ge=16, le=8000)
+    enable_contextual_retrieval: bool = True
+    contextual_max_concurrency: int = Field(default=3, ge=1, le=3)
     reranker_provider: Literal['local', 'api'] = 'api'
     cohere_api_key: str = ''
     cohere_rerank_model: str = 'rerank-v3.5'

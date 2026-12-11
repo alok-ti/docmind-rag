@@ -11,7 +11,7 @@ from backend.services.embeddings import embed_query
 
 Candidate = dict[str, Any]
 COLUMNS = '''c.id AS chunk_id, c.document_id, c.chunk_index, c.section_heading,
- c.page_number, c.content, c.char_start, c.char_end, d.title AS document_title,
+ c.page_number, c.content, c.context_prefix, c.char_start, c.char_end, d.title AS document_title,
  d.source_type, d.metadata AS document_metadata, d.created_at AS document_created_at'''
 
 
@@ -30,10 +30,10 @@ def keyword_search(query: str, limit: int = 20, document_ids: list[int] | None =
     scope = 'AND c.document_id = ANY(%s)' if document_ids else ''
     params = [query] + ([document_ids] if document_ids else []) + [limit]
     with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
-        cur.execute(f'''SELECT {COLUMNS}, ts_rank_cd(c.search_vector, q.query) AS keyword_score
+        cur.execute(f'''SELECT {COLUMNS}, ts_rank_cd(c.context_search_vector, q.query) AS keyword_score
             FROM chunks c JOIN documents d ON d.id = c.document_id,
             websearch_to_tsquery('english', %s) q(query)
-            WHERE c.search_vector @@ q.query {scope}
+            WHERE c.context_search_vector @@ q.query {scope}
             ORDER BY keyword_score DESC, c.id ASC LIMIT %s''', params)
         return list(cur.fetchall())
 
