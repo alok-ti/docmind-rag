@@ -1,1 +1,119 @@
-# docmind-rag
+# DocMind — RAG Document Intelligence
+
+**A document-grounded AI workspace with inspectable sources, hybrid retrieval, and measurable tradeoffs.**
+
+> **Live demo:** [Add deployment URL] · **Screenshot:** [Add screenshot URL] · **Evaluation results:** [Run the suite and publish your measured results]
+
+## The problem
+
+Internal answers are scattered across incident runbooks, onboarding guides, and policies. Keyword search can miss semantically relevant passages; vector search can miss exact terminology. A fluent answer without evidence can be worse than no answer. DocMind ingests engineering documents, retrieves complementary lexical and semantic evidence, reranks it, and streams an answer with clickable source chunks.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[User] --> UI[Next.js workspace]
+    UI -->|same-origin proxy / SSE| API[FastAPI gateway]
+    API -->|rate limit + hot context| R[(Redis)]
+    API -->|upload| I[Section-aware ingestion]
+    I -->|1536-d embeddings| E[Embedding API]
+    I --> P[(Postgres + pgvector + FTS)]
+    API -->|embed query| E
+    API -->|parallel cosine + full-text| P
+    P --> F[Weighted reciprocal rank fusion]
+    F --> X[Cross-encoder reranker]
+    X --> G[Grounding prompt + generator]
+    G -->|tokens, sources, telemetry| UI
+    EV[Paired QA evaluation] -.-> P
+```
+
+**Stack:** Python 3.11+, FastAPI, LangChain/OpenAI embeddings, PostgreSQL 16 + pgvector HNSW/GIN full-text search, Redis 7, Next.js App Router, TypeScript, Tailwind CSS. Reranking supports a low-RAM Cohere API adapter or an optional local `ms-marco-MiniLM-L-6-v2` cross-encoder. Eight realistic Markdown documents are included.
+
+## Engineering decisions and limitations
+
+- **Hybrid, not just vector:** independent cosine and PostgreSQL English `ts_rank_cd` retrieval run concurrently; configurable weighted reciprocal rank fusion combines their top candidates before cross-encoder reranking. This is PostgreSQL FTS, **not BM25**. Local and API reranker scores have different scales; calibrate the threshold against labeled data.
+- **Section-aware windows:** heading and paragraph boundaries are preferred, with a default 500-token ceiling and approximately 15% overlap within a section. This preserves nearby context while limiting embedding cost; overlap increases storage. Citations store zero-based, end-exclusive character offsets into extracted text. PDF pages are separated and numbered; PDF visual headings are not inferred, and scanned PDFs need OCR. The current API returns the exact chunk, not surrounding document text.
+- **Hallucination control is not a guarantee:** the prompt requires citations to supplied spans and the app refuses without passing sources. The model is also instructed to refuse unsupported questions. Streaming outputs are not independently verified before delivery; claims, citations, and protection from malicious source instructions can fail. Inspect sources and do not rely on this for high-stakes decisions. Strict pre-delivery verification would require buffering and a separate validation gate, with additional latency and residual verification error.
+- **Low-RAM deployment:** Cohere reranking avoids bundling PyTorch. Local reranking needs `requirements-local.txt`, model download, and substantially more RAM. Redis caches context, not answers; application ingestion invalidates it. Out-of-band changes or a Redis failure during invalidation can leave cached context stale until its TTL expires.
+- **Access boundaries:** public demo mode permits uploads and paid API calls. There is no per-document or tenant authorization. The built-in gateway supports a single API key or HS256 JWT and a Redis sliding window; it trusts the direct socket IP, not forwarded headers. Behind a reverse proxy, anonymous users can share a limit. Use a trusted gateway and proper identity, authorization, quotas, secrets management and observability before exposing this publicly.
+
+## Evaluation comparison
+
+The 30-question suite compares fixed-size/vector-only retrieval with section-aware hybrid retrieval and cross-encoder reranking using the same documents, generation prompt and questions. It uses a model judge, not ground truth human grading. **No measurements are claimed until you run it.**
+
+| Pipeline | Grounded-answer accuracy | Citation precision | Hallucination refusal | p50 latency | p95 latency |
+|---|---:|---:|---:|---:|---:|
+| Fixed-size + vector | Not measured | Not measured | Not measured | Not measured | Not measured |
+| Section + hybrid + rerank | Not measured | Not measured | Not measured | Not measured | Not measured |
+
+```sh
+python -m evals.run_eval --limit 3 --output evals/smoke_results.json  # smoke only
+python -m evals.run_eval                                             # full; writes evals/results.json
+python -m evals.benchmark_scale --chunks 1000 --queries 10           # optional retrieval-only smoke
+```
+
+The full evaluation makes paid embedding, reranking, generation and judge requests. It creates and later drops a separate schema; it does not use or mutate the application's indexed data. Latency excludes setup, judge, HTTP, and cache. It is not a production performance claim. See [evals/README.md](evals/README.md) for exact metrics, costs, isolation, model-judge caveats and the optional 50k-chunk synthetic benchmark.
+
+## Local quickstart
+
+Prerequisites: Docker Compose, Python 3.11+, Node.js 20+, an OpenAI key, and a Cohere key for the default API reranker. External providers may incur charges.
+
+```sh
+cp .env.example .env
+# Edit .env: set OPENAI_API_KEY and COHERE_API_KEY.
+docker compose up -d --wait
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python -m backend.scripts.seed_docs
+uvicorn backend.main:app --host 0.0.0.0 --port 8000
+```
+
+In a second terminal:
+
+```sh
+cd frontend
+cp .env.example .env.local
+npm ci
+npm run dev
+```
+
+Open `http://localhost:3000`. Health: `curl -f http://localhost:8000/health`. Uploads are synchronous and limited to 20 MiB; every upload/seed run adds a new document. Verify embeddings:
+
+```sh
+docker compose exec postgres psql -U docmind -d docmind -c \
+  'SELECT d.title, count(c.id) AS chunks, count(c.embedding) AS embeddings FROM documents d LEFT JOIN chunks c ON d.id=c.document_id GROUP BY d.id ORDER BY d.id;'
+```
+
+Test: `python -m pytest backend/tests evals/test_eval.py` and `cd frontend && npm run build`. API docs are at `/docs`. The Compose volume runs `backend/schema.sql` only on first initialization; to update an existing database apply the SQL manually. Dropping the volume deletes data. The bundled tiktoken vocabulary avoids a first-run tokenizer download; its license is in `backend/data/TIKTOKEN-LICENSE`.
+
+## Deploy: Neon or Supabase + Upstash + container host + Vercel
+
+Provider interfaces, free-tier limits, network support, and pricing can change. Verify quotas and current provider documentation before deployment; this architecture does not guarantee a free deployment.
+
+### 1. PostgreSQL with pgvector
+
+1. Create a Neon project or a Supabase project and database. Copy a **server-only** PostgreSQL connection URI. Use a direct connection or a session-capable pooler compatible with pgvector, TLS, and your host's IPv4/IPv6 connectivity. Require TLS (typically `?sslmode=require`) and URL-encode special characters in credentials.
+2. Enable the `vector` extension in the provider's SQL editor (Neon supports `CREATE EXTENSION IF NOT EXISTS vector`; Supabase may install it in an `extensions` schema). Ensure the database connection's `search_path` includes the schema containing the extension, for example `public,extensions` for a Supabase installation in `extensions`.
+3. Apply [`backend/schema.sql`](backend/schema.sql) in the SQL editor, or from a trusted machine with `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/schema.sql`. The user must be allowed to create tables and HNSW/GIN indexes. An existing volume or database is not automatically migrated. Verify with `SELECT extversion FROM pg_extension WHERE extname='vector';` and `SELECT count(*) FROM chunks;`.
+4. To seed the remote database, set `DATABASE_URL` and `OPENAI_API_KEY` in your local shell or `.env`, then run `python -m backend.scripts.seed_docs`. This creates real embeddings and incurs API usage. Redis invalidation uses `REDIS_URL`; configure it before seeding. Protect your connection string; never commit it.
+
+### 2. Upstash Redis
+
+1. Create an Upstash Redis database in a region close to the backend. Copy its Redis **TLS** connection URL (`rediss://...`) from the provider console—not the HTTP REST URL.
+2. Set server-side `REDIS_URL` to that URL. The app uses standard Redis commands, including atomic Lua, and needs connectivity to the TLS endpoint. Confirm the provider supports them and your network allows outbound connections. The gateway fails closed with 503 if Redis is unavailable.
+
+### 3. FastAPI on Render, Railway, or Fly.io
+
+1. Create a Docker-based service from this repository; set its build context to the repository root and Dockerfile path to `backend/Dockerfile`. A local equivalent is `docker build -f backend/Dockerfile -t docmind-api .`.
+2. Set server-side secrets: `DATABASE_URL`, `REDIS_URL`, `OPENAI_API_KEY`, `COHERE_API_KEY`; set `RERANKER_PROVIDER=api`, `OPENAI_CHAT_MODEL`, and `RERANK_RELEVANCE_THRESHOLD` as appropriate. Use the remaining `.env.example` settings to tune limits and retrieval. Do not bundle secrets into the image. The container listens on the host-provided `PORT` (or 8000), and `/health` checks PostgreSQL, pgvector and Redis.
+3. Set `PUBLIC_DEMO_MODE=false` and a strong `DOCMIND_API_KEY` or configure `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE` for private use. The included frontend supports the API-key option via Workspace access; it does not provide a JWT login. Do not expose a privileged shared key to untrusted users. For a public demo, add an external abuse-control gateway and budget limits before enabling demo mode. Use TLS, restrict network access, and secure provider credentials.
+4. Deploy and verify `/health`. Seed documents separately as above. The API image intentionally excludes the sample documents and local reranker model. Free-tier sleep, network limits, request timeouts, concurrent connection limits and model API costs affect availability.
+
+### 4. Next.js on Vercel
+
+1. Import the repository into Vercel and select **`frontend`** as the project root. The included `frontend/vercel.json` uses `npm ci` and `npm run build`.
+2. Set `NEXT_PUBLIC_API_URL` to the publicly reachable HTTPS **backend origin** (for example, `https://your-api.example.com`, no `/api` suffix). It is the destination for the server-side Next.js rewrite; the browser calls same-origin `/api/...`. It is public configuration: **never place credentials in it**. Rebuild/redeploy after changes.
+3. Deploy. Confirm document listing, upload, streamed tokens, citations and `/health` on the backend. Configure your hosting/proxy timeouts and response buffering to support SSE. Authenticated API-key requests use `X-API-Key` forwarded by the rewrite. Browser CORS configuration is not needed for the same-origin path. `/health` is a backend endpoint and is not proxied by this rewrite.
+
+See [frontend/README.md](frontend/README.md) for frontend setup. For other client integrations, `POST /api/v1/chat/stream` returns SSE `sources`, `token`, `meta`, and possibly `error` events; an error after streaming begins cannot change the HTTP status. `GET /api/v1/documents` lists indexed documents, and `POST /api/v1/documents/ingest` accepts a multipart `file`.

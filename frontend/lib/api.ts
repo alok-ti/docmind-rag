@@ -1,0 +1,75 @@
+export type DocumentItem = { id: number; title: string; source_type: string; chunk_count: number };
+export type Source = {
+  citation: number; chunk_id: number; document_id: number; chunk_index: number;
+  document_title: string; source_type: string; section_heading: string | null;
+  page_number: number | null; content: string; char_start: number; char_end: number;
+  rerank_score: number; document_metadata: Record<string, unknown>;
+};
+export type Telemetry = { latency_ms: number; cache_hit: boolean; retrieval_ms: number; rerank_ms: number };
+export type StreamHandlers = { sources: (sources: Source[]) => void; token: (text: string) => void; meta: (meta: Telemetry) => void; error: (message: string) => void };
+
+function headers(apiKey: string): HeadersInit { return apiKey ? { 'X-API-Key': apiKey } : {}; }
+async function assertOk(response: Response) {
+  if (response.ok) return;
+  if (response.status === 429) {
+    const retry = response.headers.get('Retry-After');
+    throw new Error(`Too many requests. ${retry ? `Please try again in ${retry} seconds.` : 'Please wait a moment and try again.'}`);
+  }
+  if (response.status === 401) throw new Error('Access denied. Check your API key and try again.');
+  let detail = '';
+  try { const data = await response.json(); if (typeof data.detail === 'string') detail = data.detail; } catch { /* non-JSON error response */ }
+  throw new Error(detail || `The server returned an error (${response.status}). Please try again.`);
+}
+export async function getDocuments(apiKey: string): Promise<DocumentItem[]> {
+  const response = await fetch('/api/v1/documents', { headers: headers(apiKey), cache: 'no-store' });
+  await assertOk(response);
+  return (await response.json()).documents;
+}
+export async function uploadDocument(file: File, apiKey: string): Promise<void> {
+  const form = new FormData(); form.append('file', file);
+  const response = await fetch('/api/v1/documents/ingest', { method: 'POST', headers: headers(apiKey), body: form });
+  await assertOk(response);
+}
+
+/** Incremental SSE parser, tolerant of arbitrary chunk boundaries and CRLF. */
+export async function streamChat(query: string, apiKey: string, handlers: StreamHandlers, signal: AbortSignal): Promise<void> {
+  const response = await fetch('/api/v1/chat/stream', {
+    method: 'POST', headers: { ...headers(apiKey), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({ query }), signal,
+  });
+  await assertOk(response);
+  if (!response.body) throw new Error('Streaming is not supported by this browser.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let sawMeta = false;
+  let streamError: string | null = null;
+  function dispatch(block: string) {
+    let type = 'message';
+    const data: string[] = [];
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event:')) type = line.slice(6).trim();
+      else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+    }
+    if (!data.length) return;
+    let parsed: Record<string, unknown>;
+    try { parsed = JSON.parse(data.join('\n')); } catch { throw new Error('Received an invalid streaming response.'); }
+    if (type === 'sources' && Array.isArray(parsed.sources)) handlers.sources(parsed.sources as Source[]);
+    else if (type === 'token' && typeof parsed.text === 'string') handlers.token(parsed.text);
+    else if (type === 'meta') { sawMeta = true; handlers.meta(parsed as unknown as Telemetry); }
+    else if (type === 'error') { streamError = typeof parsed.message === 'string' ? parsed.message : 'Generation failed.'; handlers.error(streamError); }
+  }
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      // Normalize CRLF only after the next chunk arrives (a CR may end a chunk).
+      buffer = buffer.replace(/\r\n/g, '\n');
+      let boundary: number;
+      while ((boundary = buffer.indexOf('\n\n')) !== -1) { dispatch(buffer.slice(0, boundary)); buffer = buffer.slice(boundary + 2); }
+      if (done) break;
+    }
+    if (buffer.trim()) dispatch(buffer);
+    if (!sawMeta && !streamError) throw new Error('The response ended unexpectedly. Please try again.');
+  } finally { reader.releaseLock(); }
+}

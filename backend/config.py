@@ -1,0 +1,35 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file='.env', extra='ignore')
+    database_url: str = 'postgresql://docmind:docmind@localhost:5432/docmind'
+    redis_url: str = 'redis://localhost:6379/0'
+    openai_api_key: str = ''
+    openai_embedding_model: str = 'text-embedding-3-small'
+    openai_chat_model: str = 'gpt-4o-mini'
+    chunk_max_tokens: int = Field(default=500, ge=16, le=8000)
+    reranker_provider: Literal['local', 'api'] = 'api'
+    cohere_api_key: str = ''
+    cohere_rerank_model: str = 'rerank-v3.5'
+    rerank_relevance_threshold: float = 0.1
+    rrf_vector_weight: float = Field(default=1.0, ge=0)
+    rrf_keyword_weight: float = Field(default=1.0, ge=0)
+    rrf_k: int = Field(default=60, ge=1)
+    cache_ttl_seconds: int = Field(default=300, ge=1)
+    rate_limit_requests: int = Field(default=60, ge=1)
+    rate_limit_window_seconds: int = Field(default=60, ge=1)
+    public_demo_mode: bool = True
+    docmind_api_key: str = ''
+    jwt_secret: str = ''
+    jwt_issuer: str = ''
+    jwt_audience: str = ''
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
