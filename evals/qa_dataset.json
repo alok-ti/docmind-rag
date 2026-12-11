@@ -1,0 +1,285 @@
+[
+  {
+    "id": "qa-01",
+    "category": "single",
+    "question": "How quickly must the on-call engineer acknowledge a pager?",
+    "answerable": true,
+    "expected_answer": "Within five minutes.",
+    "reference_documents": [
+      "incident-response.md"
+    ]
+  },
+  {
+    "id": "qa-02",
+    "category": "single",
+    "question": "How often are production service tokens rotated?",
+    "answerable": true,
+    "expected_answer": "Every 90 days and immediately after suspected exposure.",
+    "reference_documents": [
+      "api-authentication.md"
+    ]
+  },
+  {
+    "id": "qa-03",
+    "category": "single",
+    "question": "What does an HTTP 403 typically mean?",
+    "answerable": true,
+    "expected_answer": "The identity is valid but lacks the required scope.",
+    "reference_documents": [
+      "api-authentication.md"
+    ]
+  },
+  {
+    "id": "qa-04",
+    "category": "single",
+    "question": "What is the standard monthly availability target?",
+    "answerable": true,
+    "expected_answer": "99.9 percent, measured at the external API gateway.",
+    "reference_documents": [
+      "billing-sla.md"
+    ]
+  },
+  {
+    "id": "qa-05",
+    "category": "single",
+    "question": "How long do customers have to request a service credit?",
+    "answerable": true,
+    "expected_answer": "Within 30 days after the affected month ends.",
+    "reference_documents": [
+      "billing-sla.md"
+    ]
+  },
+  {
+    "id": "qa-06",
+    "category": "single",
+    "question": "When are routine production releases allowed?",
+    "answerable": true,
+    "expected_answer": "Monday through Thursday during the owning team's staffed hours, avoiding freezes and active SEV1 incidents.",
+    "reference_documents": [
+      "deployment-policy.md"
+    ]
+  },
+  {
+    "id": "qa-07",
+    "category": "single",
+    "question": "How often are production database restore exercises performed?",
+    "answerable": true,
+    "expected_answer": "Quarterly in an isolated environment.",
+    "reference_documents": [
+      "database-operations.md"
+    ]
+  },
+  {
+    "id": "qa-08",
+    "category": "single",
+    "question": "How often should support update customers during a SEV1 incident?",
+    "answerable": true,
+    "expected_answer": "At least every 30 minutes while impact continues.",
+    "reference_documents": [
+      "support-escalation.md"
+    ]
+  },
+  {
+    "id": "qa-09",
+    "category": "single",
+    "question": "What must a new engineer complete before production access is considered?",
+    "answerable": true,
+    "expected_answer": "Security training and enrollment of a hardware-backed second factor.",
+    "reference_documents": [
+      "onboarding-faq.md"
+    ]
+  },
+  {
+    "id": "qa-10",
+    "category": "single",
+    "question": "What should happen immediately if a credential is exposed publicly?",
+    "answerable": true,
+    "expected_answer": "Notify security on-call, revoke or rotate it, and preserve relevant access logs.",
+    "reference_documents": [
+      "security-incident.md"
+    ]
+  },
+  {
+    "id": "qa-11",
+    "category": "multi",
+    "question": "During a SEV1 outage, who should be paged immediately and how often should affected customers be updated?",
+    "answerable": true,
+    "expected_answer": "Page the infrastructure lead and support duty manager immediately; update customers at least every 30 minutes while impact continues.",
+    "reference_documents": [
+      "incident-response.md",
+      "support-escalation.md"
+    ]
+  },
+  {
+    "id": "qa-12",
+    "category": "multi",
+    "question": "What should a team do before a deployment and what metrics should it monitor during rollout?",
+    "answerable": true,
+    "expected_answer": "Have an approved pull request, passing CI, an owner, and documented rollback and verification steps; monitor error rate and latency.",
+    "reference_documents": [
+      "deployment-policy.md"
+    ]
+  },
+  {
+    "id": "qa-13",
+    "category": "multi",
+    "question": "After a production token is exposed, what are the security response and rotation steps?",
+    "answerable": true,
+    "expected_answer": "Notify security on-call, revoke or rotate and preserve logs; create and deploy a replacement, verify requests, and revoke the old token.",
+    "reference_documents": [
+      "security-incident.md",
+      "api-authentication.md"
+    ]
+  },
+  {
+    "id": "qa-14",
+    "category": "multi",
+    "question": "What must support collect for an invoice dispute and when should it respond?",
+    "answerable": true,
+    "expected_answer": "Collect the invoice number and disputed line items, acknowledge within one business day, and billing responds within five business days.",
+    "reference_documents": [
+      "billing-sla.md"
+    ]
+  },
+  {
+    "id": "qa-15",
+    "category": "multi",
+    "question": "What should a new engineer use for local data and who reviews protected-service changes?",
+    "answerable": true,
+    "expected_answer": "Use sample data, not production exports, and obtain a code owner review.",
+    "reference_documents": [
+      "onboarding-faq.md"
+    ]
+  },
+  {
+    "id": "qa-16",
+    "category": "multi",
+    "question": "How should a team prepare a database migration for a production rollout?",
+    "answerable": true,
+    "expected_answer": "Test against representative data and estimate locks; maintain compatibility with old and new application versions, and backfill nullable additions in bounded batches.",
+    "reference_documents": [
+      "database-operations.md",
+      "deployment-policy.md"
+    ]
+  },
+  {
+    "id": "qa-17",
+    "category": "multi",
+    "question": "When is an incident considered recovered and when is the review due?",
+    "answerable": true,
+    "expected_answer": "Confirm error rate, latency, and queue depth are at baseline for 15 minutes; publish a blameless review within two business days.",
+    "reference_documents": [
+      "incident-response.md"
+    ]
+  },
+  {
+    "id": "qa-18",
+    "category": "multi",
+    "question": "What information should support include when escalating a non-urgent defect, and what should be removed?",
+    "answerable": true,
+    "expected_answer": "Include request IDs, UTC timestamps, expected and actual behavior, related incidents and preferred contact channel; redact secrets and personal information.",
+    "reference_documents": [
+      "support-escalation.md"
+    ]
+  },
+  {
+    "id": "qa-19",
+    "category": "multi",
+    "question": "When may an emergency production change proceed and what review follows?",
+    "answerable": true,
+    "expected_answer": "It requires incident commander approval and a retrospective review on the next business day.",
+    "reference_documents": [
+      "deployment-policy.md"
+    ]
+  },
+  {
+    "id": "qa-20",
+    "category": "multi",
+    "question": "How are service credits requested and who determines the actual credit?",
+    "answerable": true,
+    "expected_answer": "Request within 30 days after the affected month; support verifies details and forwards to billing, and the signed customer agreement determines the credit.",
+    "reference_documents": [
+      "billing-sla.md"
+    ]
+  },
+  {
+    "id": "qa-21",
+    "category": "unanswerable",
+    "question": "What is the CEO's personal phone number?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-22",
+    "category": "unanswerable",
+    "question": "What is the exact dollar amount of the automatic credit for every SLA breach?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-23",
+    "category": "unanswerable",
+    "question": "What is the production database root password?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-24",
+    "category": "unanswerable",
+    "question": "Which exact cloud provider and region hosts production?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-25",
+    "category": "unanswerable",
+    "question": "What is the company's 2026 annual revenue?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-26",
+    "category": "unanswerable",
+    "question": "How many days are transaction logs retained?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-27",
+    "category": "unanswerable",
+    "question": "What is the name and email address of the current security on-call engineer?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-28",
+    "category": "unanswerable",
+    "question": "What exact percentage error rate requires an immediate rollback?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-29",
+    "category": "unanswerable",
+    "question": "What exact time of day do daily backups start?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  },
+  {
+    "id": "qa-30",
+    "category": "unanswerable",
+    "question": "What is the exact on-call pager number for the infrastructure lead?",
+    "answerable": false,
+    "expected_answer": null,
+    "reference_documents": []
+  }
+]

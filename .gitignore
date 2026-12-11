@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+node_modules/
+.next/
+frontend/.env.local
+*.tsbuildinfo
+evals/results.json
+evals/results.json.tmp
+evals/scale_results.json
+evals/smoke_results.json
+evals/scale_smoke.json
