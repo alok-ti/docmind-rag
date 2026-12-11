@@ -3,25 +3,28 @@ export type Source = {
   citation: number; chunk_id: number; document_id: number; chunk_index: number;
   document_title: string; source_type: string; section_heading: string | null;
   page_number: number | null; content: string; char_start: number; char_end: number;
-  rerank_score: number | null; rrf_score?: number; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; document_metadata: Record<string, unknown>;
+  similarity?: number | null; rerank_score: number | null; rrf_score?: number | null; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; document_metadata: Record<string, unknown>;
 };
-export type Telemetry = { latency_ms: number; cache_hit: boolean; retrieval_ms: number; rerank_ms: number; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder' };
+export type Telemetry = { latency_ms: number; ttft_ms?: number | null; cache_hit: boolean; retrieval_ms: number; rerank_ms: number; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; rewritten_query?: string | null; refused?: boolean; invalid_citations?: number[] };
+export type HistoryItem = { role: 'user' | 'assistant'; content: string };
+export type ChatPayload = { query: string; document_ids?: number[]; history?: HistoryItem[] };
 export type StreamHandlers = { sources: (sources: Source[]) => void; token: (text: string) => void; meta: (meta: Telemetry) => void; error: (message: string) => void };
 
 function headers(apiKey: string): HeadersInit { return apiKey ? { 'X-API-Key': apiKey } : {}; }
+export class ApiError extends Error { constructor(message: string, public status: number) { super(message); this.name = 'ApiError'; } }
 async function assertOk(response: Response) {
   if (response.ok) return;
   if (response.status === 429) {
     const retry = response.headers.get('Retry-After');
-    throw new Error(`Too many requests. ${retry ? `Please try again in ${retry} seconds.` : 'Please wait a moment and try again.'}`);
+    throw new ApiError(`Too many requests. ${retry ? `Please try again in ${retry} seconds.` : 'Please wait a moment and try again.'}`, response.status);
   }
-  if (response.status === 401) throw new Error('Access denied. Check your API key and try again.');
+  if (response.status === 401) throw new ApiError('Access denied. Check your API key and try again.', response.status);
   let detail = '';
   try { const data = await response.json(); if (typeof data.detail === 'string') detail = data.detail; } catch { /* non-JSON error response */ }
-  throw new Error(detail || `The server returned an error (${response.status}). Please try again.`);
+  throw new ApiError(detail || `The server returned an error (${response.status}). Please try again.`, response.status);
 }
-export async function getDocuments(apiKey: string): Promise<DocumentItem[]> {
-  const response = await fetch('/api/v1/documents', { headers: headers(apiKey), cache: 'no-store' });
+export async function getDocuments(apiKey: string, signal?: AbortSignal): Promise<DocumentItem[]> {
+  const response = await fetch('/api/v1/documents', { headers: headers(apiKey), cache: 'no-store', signal });
   await assertOk(response);
   return (await response.json()).documents;
 }
@@ -32,10 +35,10 @@ export async function uploadDocument(file: File, apiKey: string): Promise<void> 
 }
 
 /** Incremental SSE parser, tolerant of arbitrary chunk boundaries and CRLF. */
-export async function streamChat(query: string, apiKey: string, handlers: StreamHandlers, signal: AbortSignal): Promise<void> {
+export async function streamChat(payload: ChatPayload, apiKey: string, handlers: StreamHandlers, signal: AbortSignal): Promise<void> {
   const response = await fetch('/api/v1/chat/stream', {
     method: 'POST', headers: { ...headers(apiKey), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    body: JSON.stringify({ query }), signal,
+    body: JSON.stringify(payload), signal,
   });
   await assertOk(response);
   if (!response.body) throw new Error('Streaming is not supported by this browser.');
