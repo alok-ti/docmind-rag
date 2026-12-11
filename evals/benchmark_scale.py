@@ -10,6 +10,7 @@ import time
 import uuid
 
 from backend.services.db import connect
+from backend.config import get_settings
 from evals.run_eval import percentile
 
 
@@ -23,15 +24,16 @@ def main() -> None:
     args = parser.parse_args()
     if min(args.chunks, args.queries, args.batch_size) < 1:
         parser.error('chunks, queries and batch-size must be positive')
+    dimensions = get_settings().embedding_dimensions
     schema = 'bench_' + uuid.uuid4().hex
     rng = random.Random(args.seed)
     started = time.perf_counter()
-    print(f'Building {args.chunks} synthetic 1536-dimensional vectors in {schema}...', flush=True)
+    print(f'Building {args.chunks} synthetic {dimensions}-dimensional vectors in {schema}...', flush=True)
     try:
         with connect() as conn, conn.cursor() as cur:
             cur.execute(f'CREATE SCHEMA {schema}')
             cur.execute(f'''CREATE TABLE {schema}.chunks (id bigint PRIMARY KEY, content text NOT NULL,
-              embedding vector(1536) NOT NULL,
+              embedding vector({dimensions}) NOT NULL,
               search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED)''')
         with connect() as conn, conn.cursor() as cur:
             cur.execute('SELECT setseed(%s)', ((args.seed % 2000000) / 1000000 - 1,))
@@ -42,7 +44,7 @@ def main() -> None:
                   SELECT i, 'Synthetic engineering incident runbook service topic' || (i % 100)
                      || ' deployment authentication billing case ' || i,
                      (SELECT array_agg((random() * 2 - 1)::real ORDER BY j)::vector
-                      FROM generate_series(1, 1536 + (i * 0)::int) AS j)
+                      FROM generate_series(1, {dimensions} + (i * 0)::int) AS j)
                   FROM generate_series(%s::bigint, %s::bigint) AS i''', (start, end))
                 conn.commit()
                 print(f'  inserted {end}/{args.chunks}', flush=True)
@@ -81,7 +83,7 @@ def main() -> None:
                 a.result(); b.result()
             timings.append((time.perf_counter() - t) * 1000)
         result = {'kind': 'synthetic', 'chunks': args.chunks, 'queries': args.queries, 'seed': args.seed,
-                  'dimensions': 1536, 'table_and_indexes_bytes': size, 'build_ms': round(build_ms, 2),
+                  'dimensions': dimensions, 'table_and_indexes_bytes': size, 'build_ms': round(build_ms, 2),
                   'p50_hybrid_retrieval_ms': round(percentile(timings, .5), 2),
                   'p95_hybrid_retrieval_ms': round(percentile(timings, .95), 2),
                   'query_latency_ms': [round(t, 2) for t in timings],

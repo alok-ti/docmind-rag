@@ -101,3 +101,62 @@ def test_stream_reports_generation_error():
          patch('backend.main.stream_answer', side_effect=broken):
         response = TestClient(app).post('/api/v1/chat/stream', json={'query': 'hello'})
     assert [name for name, _ in events(response.text)] == ['sources', 'token', 'error', 'meta']
+
+
+def test_missing_cohere_key_falls_back_without_threshold():
+    from types import SimpleNamespace
+    from backend.services.reranker import rerank
+    candidates = [{**row(i), 'rrf_score': 0.02 / i} for i in range(1, 8)]
+    with patch('backend.services.reranker.get_settings', return_value=SimpleNamespace(reranker_provider='api', cohere_api_key='')):
+        result = rerank('question', candidates)
+    assert [item['chunk_id'] for item in result] == [1, 2, 3, 4, 5]
+    assert all(item['rerank_score'] is None and item['ranking_method'] == 'rrf' for item in result)
+
+
+def test_gemini_embeddings_batch_task_type_and_dimensions():
+    from types import SimpleNamespace
+    from backend.services.embeddings import embed_documents, embed_query
+    calls = []
+
+    class Client:
+        def __init__(self, api_key):
+            self.models = self
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def embed_content(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[3.0, 4.0]) for _ in kwargs['contents']])
+
+    settings = SimpleNamespace(gemini_api_key='key', gemini_embedding_model='model', embedding_dimensions=2)
+    with patch('backend.services.embeddings.get_settings', return_value=settings), patch('backend.services.embeddings.genai.Client', Client):
+        assert embed_documents(['a'] * 33) == [[0.6, 0.8]] * 33
+        assert embed_query('q') == [0.6, 0.8]
+    assert [len(call['contents']) for call in calls] == [32, 1, 1]
+    assert calls[0]['config'].task_type == 'RETRIEVAL_DOCUMENT'
+    assert calls[-1]['config'].task_type == 'RETRIEVAL_QUERY'
+    assert calls[0]['config'].output_dimensionality == 2
+
+
+def test_gemini_streaming_yields_provider_deltas():
+    from types import SimpleNamespace
+    settings = SimpleNamespace(gemini_api_key='key', gemini_chat_model='model')
+    calls = []
+
+    class Client:
+        def __init__(self, api_key):
+            self.models = self
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def generate_content_stream(self, **kwargs):
+            calls.append(kwargs)
+            yield SimpleNamespace(text='Hello ', candidates=[])
+            yield SimpleNamespace(text='[1]', candidates=[SimpleNamespace(finish_reason=SimpleNamespace(value='STOP'))])
+
+    with patch('backend.services.generator.get_settings', return_value=settings), patch('backend.services.generator.genai.Client', Client):
+        assert list(stream_answer('q', [{'content': 'a'}])) == ['Hello ', '[1]']
+    assert calls[0]['model'] == 'model'
+    assert 'Question: q' in calls[0]['contents']

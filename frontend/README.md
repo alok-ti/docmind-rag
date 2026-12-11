@@ -4,7 +4,7 @@ Next.js App Router, TypeScript and Tailwind workspace for the Milestone 1–2 Fa
 
 ## Run
 
-From the repository root, configure the backend `.env` (including OpenAI and, for the default API reranker, Cohere credentials), start Docker services, install Python requirements, and seed the documents as described in the root README. Then in separate terminals:
+From the repository root, configure the backend `.env` (including a Gemini key; Cohere credentials are optional for API reranking), start Docker services, install Python requirements, and seed the documents as described in the root README. Then in separate terminals:
 
 ```sh
 # Terminal 1 — repository root

@@ -2,7 +2,8 @@
 import json
 from collections.abc import Iterator
 
-from openai import OpenAI
+from google import genai
+from google.genai import types
 
 from backend.config import get_settings
 from backend.services.retriever import Candidate
@@ -22,17 +23,27 @@ def stream_answer(query: str, sources: list[Candidate]) -> Iterator[str]:
         yield REFUSAL
         return
     settings = get_settings()
-    if not settings.openai_api_key:
-        raise RuntimeError('OPENAI_API_KEY is required')
+    if not settings.gemini_api_key:
+        raise RuntimeError('GEMINI_API_KEY is required')
     context = [{'number': i, 'text': s['content']} for i, s in enumerate(sources, 1)]
-    client = OpenAI(api_key=settings.openai_api_key, timeout=60.0)
-    with client.chat.completions.create(
-        model=settings.openai_chat_model, temperature=0, stream=True,
-        messages=[{'role': 'system', 'content': SYSTEM},
-                  {'role': 'user', 'content': 'Question: ' + query + '\n\nSource excerpts (JSON):\n' + json.dumps(context, ensure_ascii=False)}],
-    ) as stream:
-        for event in stream:
-            if event.choices:
-                text = event.choices[0].delta.content
+    with genai.Client(api_key=settings.gemini_api_key) as client:
+        stream = client.models.generate_content_stream(
+            model=settings.gemini_chat_model,
+            contents='Question: ' + query + '\n\nSource excerpts (JSON):\n' + json.dumps(context, ensure_ascii=False),
+            config=types.GenerateContentConfig(system_instruction=SYSTEM, temperature=0),
+        )
+        received = False
+        try:
+            for event in stream:
+                text = event.text
                 if text:
+                    received = True
                     yield text
+                if event.candidates:
+                    reason = event.candidates[0].finish_reason
+                    if reason is not None and str(getattr(reason, 'value', reason)) != 'STOP':
+                        raise RuntimeError(f'Gemini generation stopped: {reason}')
+            if not received:
+                raise RuntimeError('Gemini returned no answer')
+        finally:
+            stream.close()

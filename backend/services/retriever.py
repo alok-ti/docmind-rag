@@ -3,11 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from typing import Any
 
-from langchain_openai import OpenAIEmbeddings
 from psycopg.rows import dict_row
 
 from backend.config import get_settings
 from backend.services.db import connect
+from backend.services.embeddings import embed_query
 
 Candidate = dict[str, Any]
 COLUMNS = '''c.id AS chunk_id, c.document_id, c.chunk_index, c.section_heading,
@@ -16,13 +16,7 @@ COLUMNS = '''c.id AS chunk_id, c.document_id, c.chunk_index, c.section_heading,
 
 
 def vector_search(query: str, limit: int = 20) -> list[Candidate]:
-    settings = get_settings()
-    if not settings.openai_api_key:
-        raise RuntimeError('OPENAI_API_KEY is required')
-    vector = OpenAIEmbeddings(model=settings.openai_embedding_model, api_key=settings.openai_api_key,
-                              dimensions=1536).embed_query(query)
-    if len(vector) != 1536:
-        raise RuntimeError('Unexpected query embedding dimension')
+    vector = embed_query(query)
     with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
         cur.execute(f'''SELECT {COLUMNS}, 1 - (c.embedding <=> %s::vector) AS similarity
             FROM chunks c JOIN documents d ON d.id = c.document_id

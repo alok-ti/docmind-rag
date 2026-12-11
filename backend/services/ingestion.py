@@ -1,12 +1,12 @@
 from pathlib import Path
 import json
 
-from langchain_openai import OpenAIEmbeddings
 from psycopg.types.json import Jsonb
 
 from backend.config import get_settings
 from backend.services.chunker import split_document
 from backend.services.db import connect
+from backend.services.embeddings import embed_documents
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
@@ -21,13 +21,7 @@ def ingest(filename: str, data: bytes) -> dict:
     _, chunks = split_document(data, source_type, get_settings().chunk_max_tokens)
     if not chunks:
         raise ValueError('Document has no extractable text')
-    settings = get_settings()
-    if not settings.openai_api_key:
-        raise RuntimeError('OPENAI_API_KEY is required to generate embeddings')
-    embedder = OpenAIEmbeddings(model=settings.openai_embedding_model, api_key=settings.openai_api_key, dimensions=1536)
-    vectors = embedder.embed_documents([c.content for c in chunks])
-    if len(vectors) != len(chunks) or any(len(v) != 1536 for v in vectors):
-        raise RuntimeError('Embedding provider returned unexpected dimensions or count')
+    vectors = embed_documents([c.content for c in chunks])
     with connect() as conn:
         with conn.cursor() as cur:
             cur.execute('INSERT INTO documents (title, source_type, metadata) VALUES (%s, %s, %s) RETURNING id',
