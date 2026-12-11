@@ -16,13 +16,15 @@ import time
 import uuid
 from typing import Any
 
-from langchain_openai import OpenAIEmbeddings
-from openai import OpenAI
+from google import genai
+from google.genai import types
+from pydantic import BaseModel
 from psycopg.rows import dict_row
 
 from backend.config import get_settings
 from backend.services.chunker import ENCODING, split_document
 from backend.services.db import connect
+from backend.services.embeddings import embed_documents, embed_query
 from backend.services.generator import stream_answer
 from backend.services.reranker import rerank
 from backend.services.retriever import fuse
@@ -50,7 +52,6 @@ def fixed_chunks(text: str, max_tokens: int) -> list[str]:
 
 def setup_index(schema: str) -> dict[str, int]:
     settings = get_settings()
-    embedder = OpenAIEmbeddings(model=settings.openai_embedding_model, api_key=settings.openai_api_key, dimensions=1536)
     rows: dict[str, list[dict[str, Any]]] = {mode: [] for mode in SYSTEMS}
     for path in sorted((ROOT / 'sample_docs').glob('*.md')):
         text, chunks = split_document(path.read_bytes(), 'md', settings.chunk_max_tokens)
@@ -67,15 +68,15 @@ def setup_index(schema: str) -> dict[str, int]:
                 cur.execute(f'''CREATE TABLE {schema}.{mode} (
                     chunk_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                     document_title text NOT NULL, section_heading text, content text NOT NULL,
-                    embedding vector(1536) NOT NULL,
+                    embedding vector({settings.embedding_dimensions}) NOT NULL,
                     search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED)''')
         conn.commit()
     for mode in SYSTEMS:
         # Batch embedding for predictable memory/API request sizes.
         for start in range(0, len(rows[mode]), 64):
             batch = rows[mode][start:start + 64]
-            vectors = embedder.embed_documents([row['content'] for row in batch])
-            if len(vectors) != len(batch) or any(len(v) != 1536 for v in vectors):
+            vectors = embed_documents([row['content'] for row in batch])
+            if len(vectors) != len(batch) or any(len(v) != settings.embedding_dimensions for v in vectors):
                 raise RuntimeError('Unexpected embedding response')
             with connect() as conn, conn.cursor() as cur:
                 cur.executemany(f'INSERT INTO {schema}.{mode} (document_title, section_heading, content, embedding) VALUES (%s,%s,%s,%s::vector)',
@@ -89,8 +90,7 @@ def setup_index(schema: str) -> dict[str, int]:
 
 
 def dense_search(schema: str, mode: str, query: str, limit: int) -> list[dict[str, Any]]:
-    settings = get_settings()
-    vector = OpenAIEmbeddings(model=settings.openai_embedding_model, api_key=settings.openai_api_key, dimensions=1536).embed_query(query)
+    vector = embed_query(query)
     with connect() as conn, conn.cursor(row_factory=dict_row) as cur:
         cur.execute(f'''SELECT chunk_id, document_title, section_heading, content FROM {schema}.{mode}
                          ORDER BY embedding <=> %s::vector LIMIT %s''', (json.dumps(vector), limit))
@@ -127,21 +127,26 @@ For each listed citation occurrence, return its zero-based occurrence index ONLY
 Return only the requested JSON schema. Judge based exclusively on the provided excerpts and reference answer.'''
 
 
-def judge(client: OpenAI, model: str, case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+class JudgeVerdict(BaseModel):
+    correct_and_grounded: bool
+    clean_refusal: bool
+    supported_citation_indices: list[int]
+    reason: str
+
+
+def judge(client: genai.Client, model: str, case: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     citations = [int(m.group(1)) for m in CITATION.finditer(result['answer'])]
     payload = {'question': case['question'], 'answerable': case['answerable'], 'expected_answer': case['expected_answer'],
                'response': result['answer'], 'citation_occurrences': [{'index': i, 'source_number': n} for i, n in enumerate(citations)],
                'sources': [{'number': i, 'text': source['content']} for i, source in enumerate(result['sources'], 1)]}
-    response = client.chat.completions.create(model=model, temperature=0,
-        messages=[{'role': 'system', 'content': JUDGE_PROMPT}, {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}],
-        response_format={'type': 'json_schema', 'json_schema': {'name': 'grounding_evaluation', 'strict': True,
-          'schema': {'type': 'object', 'properties': {'correct_and_grounded': {'type': 'boolean'}, 'clean_refusal': {'type': 'boolean'},
-                     'supported_citation_indices': {'type': 'array', 'items': {'type': 'integer'}}, 'reason': {'type': 'string'}},
-                     'required': ['correct_and_grounded', 'clean_refusal', 'supported_citation_indices', 'reason'], 'additionalProperties': False}}})
-    message = response.choices[0].message
-    if not message.content or message.refusal:
+    response = client.models.generate_content(
+        model=model, contents=json.dumps(payload, ensure_ascii=False),
+        config=types.GenerateContentConfig(system_instruction=JUDGE_PROMPT, temperature=0,
+            response_mime_type='application/json', response_schema=JudgeVerdict),
+    )
+    if not response.text:
         raise RuntimeError('Judge failed to return a structured score')
-    verdict = json.loads(message.content)
+    verdict = JudgeVerdict.model_validate_json(response.text).model_dump()
     valid = {i for i in verdict['supported_citation_indices'] if isinstance(i, int) and 0 <= i < len(citations)
              and 1 <= citations[i] <= len(result['sources'])}
     # Never let a judge mark an uncited or invalidly cited response as grounded.
@@ -170,7 +175,9 @@ def print_table(summary: dict[str, dict[str, Any]]) -> None:
         return f'{value * 100:.1f}%' if value is not None else 'N/A'
     print('\n| Pipeline | Grounded-Answer Accuracy | Citation Precision | Hallucination Refusal Rate | p50 Latency | p95 Latency |')
     print('|---|---:|---:|---:|---:|---:|')
-    for mode, label in [('baseline', 'Fixed + vector'), ('hybrid', 'Section + hybrid + rerank')]:
+    s = get_settings()
+    hybrid_label = 'Section + hybrid + RRF (no reranker)' if s.reranker_provider == 'api' and not s.cohere_api_key.strip() else 'Section + hybrid + rerank'
+    for mode, label in [('baseline', 'Fixed + vector'), ('hybrid', hybrid_label)]:
         s = summary[mode]
         print(f"| {label} | {percent(s['grounded_answer_accuracy'])} | {percent(s['citation_precision'])} | {percent(s['hallucination_refusal_rate'])} | {s['p50_latency_ms']:.0f} ms | {s['p95_latency_ms']:.0f} ms |")
 
@@ -180,7 +187,7 @@ def main() -> None:
     parser.add_argument('--dataset', type=Path, default=ROOT / 'evals/qa_dataset.json')
     parser.add_argument('--output', type=Path, default=ROOT / 'evals/results.json')
     parser.add_argument('--limit', type=int, default=None, help='Optional first N cases for a smoke test')
-    parser.add_argument('--judge-model', default='gpt-4o-mini')
+    parser.add_argument('--judge-model', default=None, help='Defaults to GEMINI_CHAT_MODEL')
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error('--limit must be positive')
@@ -191,13 +198,14 @@ def main() -> None:
     if args.limit:
         cases = cases[:args.limit]
     settings = get_settings()
-    if not settings.openai_api_key:
-        raise RuntimeError('OPENAI_API_KEY is required')
+    if not settings.gemini_api_key:
+        raise RuntimeError('GEMINI_API_KEY is required')
+    judge_model = args.judge_model or settings.gemini_chat_model
     corpus_hash = hashlib.sha256()
     for path in sorted((ROOT / 'sample_docs').glob('*.md')):
         corpus_hash.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
     schema = 'eval_' + uuid.uuid4().hex
-    client = OpenAI(api_key=settings.openai_api_key, timeout=90)
+    client = genai.Client(api_key=settings.gemini_api_key)
     rows: list[dict[str, Any]] = []
     try:
         counts = setup_index(schema)
@@ -206,7 +214,7 @@ def main() -> None:
             # Alternate order to reduce systematic ordering effects.
             for mode in (SYSTEMS if index % 2 == 0 else SYSTEMS[::-1]):
                 result = answer(schema, mode, case['question'])
-                verdict = judge(client, args.judge_model, case, result)
+                verdict = judge(client, judge_model, case, result)
                 rows.append({'id': case['id'], 'category': case['category'], 'question': case['question'],
                              'answerable': case['answerable'], 'system': mode, **result, 'judge': verdict})
                 print(f"{index + 1}/{len(cases)} {case['id']} {mode}: {result['latency_ms']:.0f} ms", flush=True)
@@ -214,9 +222,9 @@ def main() -> None:
         output = {'created_at': datetime.now(timezone.utc).isoformat(), 'dataset_sha256': hashlib.sha256(raw).hexdigest(),
                   'dataset_path': str(args.dataset), 'sample_docs_sha256': corpus_hash.hexdigest(),
                   'question_count': len(cases), 'chunk_counts': counts,
-                  'config': {'embedding_model': settings.openai_embedding_model, 'chat_model': settings.openai_chat_model,
-                             'judge_model': args.judge_model, 'reranker_provider': settings.reranker_provider,
-                             'reranker_model': settings.cohere_rerank_model if settings.reranker_provider == 'api' else 'cross-encoder/ms-marco-MiniLM-L-6-v2',
+                  'config': {'embedding_model': settings.gemini_embedding_model, 'embedding_dimensions': settings.embedding_dimensions, 'chat_model': settings.gemini_chat_model,
+                             'judge_model': judge_model, 'reranker_provider': settings.reranker_provider,
+                             'reranker_model': (settings.cohere_rerank_model if settings.cohere_api_key.strip() else 'rrf-only') if settings.reranker_provider == 'api' else 'cross-encoder/ms-marco-MiniLM-L-6-v2',
                              'threshold': settings.rerank_relevance_threshold, 'chunk_max_tokens': settings.chunk_max_tokens,
                              'rrf_k': settings.rrf_k, 'rrf_vector_weight': settings.rrf_vector_weight, 'rrf_keyword_weight': settings.rrf_keyword_weight},
                   'summary': summary, 'cases': rows}
@@ -227,6 +235,7 @@ def main() -> None:
         print_table(summary)
         print(f'\nSaved {args.output}')
     finally:
+        client.close()
         with connect() as conn, conn.cursor() as cur:
             cur.execute(f'DROP SCHEMA IF EXISTS {schema} CASCADE')
 

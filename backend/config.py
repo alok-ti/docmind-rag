@@ -9,9 +9,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file='.env', extra='ignore')
     database_url: str = 'postgresql://docmind:docmind@localhost:5432/docmind'
     redis_url: str = 'redis://localhost:6379/0'
-    openai_api_key: str = ''
-    openai_embedding_model: str = 'text-embedding-3-small'
-    openai_chat_model: str = 'gpt-4o-mini'
+    gemini_api_key: str = ''
+    gemini_embedding_model: str = 'text-embedding-004'
+    gemini_chat_model: str = 'gemini-2.5-flash'
+    embedding_dimensions: int = Field(default=768, ge=1, le=2000)
     chunk_max_tokens: int = Field(default=500, ge=16, le=8000)
     reranker_provider: Literal['local', 'api'] = 'api'
     cohere_api_key: str = ''

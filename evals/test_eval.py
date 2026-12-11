@@ -35,9 +35,8 @@ def test_metrics_and_absent_denominator():
 
 
 def test_invalid_citation_cannot_pass_even_if_judge_says_so():
-    message = SimpleNamespace(content=json.dumps({'correct_and_grounded': True, 'clean_refusal': False, 'supported_citation_indices': [0], 'reason': 'yes'}), refusal=None)
-    response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
-    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kwargs: response)))
+    response = SimpleNamespace(text=json.dumps({'correct_and_grounded': True, 'clean_refusal': False, 'supported_citation_indices': [0], 'reason': 'yes'}))
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=lambda **kwargs: response))
     verdict = judge(client, 'model', {'question': 'q', 'answerable': True, 'expected_answer': 'a'}, {'answer': 'a [2]', 'sources': [{'content': 'a'}]})
     assert verdict['supported_citation_indices'] == []
     assert verdict['correct_and_grounded'] is False

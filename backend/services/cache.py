@@ -27,7 +27,7 @@ def normalize_query(query: str) -> str:
 
 def key(query: str, version: str) -> str:
     s = get_settings()
-    material = json.dumps([normalize_query(query), version, s.openai_embedding_model, s.reranker_provider,
+    material = json.dumps([normalize_query(query), version, s.gemini_embedding_model, s.embedding_dimensions, s.reranker_provider, bool(s.cohere_api_key.strip()),
                            s.cohere_rerank_model, s.rerank_relevance_threshold, s.rrf_vector_weight,
                            s.rrf_keyword_weight, s.rrf_k], ensure_ascii=False)
     return 'docmind:context:' + hashlib.sha256(material.encode()).hexdigest()

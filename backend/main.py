@@ -15,7 +15,7 @@ from backend.services.db import connect, health_check
 from backend.services.gateway import gateway
 from backend.services.generator import stream_answer
 from backend.services.ingestion import MAX_FILE_BYTES, ingest
-from backend.services.reranker import rerank
+from backend.services.reranker import ranking_method, rerank
 from backend.services.retriever import retrieve
 
 app = FastAPI(title='DocMind — RAG Document Intelligence', version='2.0.0')
@@ -99,7 +99,7 @@ def chat_stream(body: ChatRequest):
             logger.exception('Generation stream failed')
             yield event('error', {'message': 'Generation failed; please retry.'})
         yield event('meta', {'latency_ms': round((time.perf_counter() - start) * 1000, 2),
-                                 'cache_hit': cache_hit, 'retrieval_ms': round(retrieval_ms, 2),
+                                 'cache_hit': cache_hit, 'ranking_method': sources[0].get('ranking_method', ranking_method()) if sources else ranking_method(), 'retrieval_ms': round(retrieval_ms, 2),
                                  'rerank_ms': round(rerank_ms, 2)})
     return StreamingResponse(generate(), media_type='text/event-stream',
                              headers={'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no'})

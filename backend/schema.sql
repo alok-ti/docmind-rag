@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     content text NOT NULL,
     char_start integer NOT NULL CHECK (char_start >= 0),
     char_end integer NOT NULL CHECK (char_end > char_start),
-    embedding vector(1536) NOT NULL,
+    embedding vector(768) NOT NULL,
     search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED,
     UNIQUE (document_id, chunk_index)
 );

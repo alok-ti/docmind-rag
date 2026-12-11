@@ -18,6 +18,11 @@ def _local_model() -> Any:
     return CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2', max_length=512)
 
 
+def ranking_method() -> str:
+    settings = get_settings()
+    return 'rrf' if settings.reranker_provider == 'api' and not settings.cohere_api_key.strip() else 'cross_encoder'
+
+
 def rerank(query: str, candidates: list[Candidate]) -> list[Candidate]:
     if not candidates:
         return []
@@ -27,8 +32,9 @@ def rerank(query: str, candidates: list[Candidate]) -> list[Candidate]:
         raw = _local_model().predict([(query, c['content']) for c in candidates], activation_fn=torch.nn.Identity())
         scores = [float(x) for x in raw]
     else:
-        if not settings.cohere_api_key:
-            raise RuntimeError('COHERE_API_KEY is required for the API reranker')
+        if not settings.cohere_api_key.strip():
+            # RRF scores are not cross-encoder relevance scores; no threshold applies.
+            return [{**c, 'rerank_score': None, 'ranking_method': 'rrf'} for c in candidates[:5]]
         response = httpx.post('https://api.cohere.com/v2/rerank',
                               headers={'Authorization': f'Bearer {settings.cohere_api_key}'},
                               json={'model': settings.cohere_rerank_model, 'query': query,
@@ -44,6 +50,6 @@ def rerank(query: str, candidates: list[Candidate]) -> list[Candidate]:
             scores[index] = float(item['relevance_score'])
     if len(scores) != len(candidates) or any(not math.isfinite(s) for s in scores):
         raise RuntimeError('Incomplete or invalid reranker scores')
-    ranked = [{**c, 'rerank_score': s} for c, s in zip(candidates, scores)
+    ranked = [{**c, 'rerank_score': s, 'ranking_method': 'cross_encoder'} for c, s in zip(candidates, scores)
               if s >= settings.rerank_relevance_threshold]
     return sorted(ranked, key=lambda c: (-c['rerank_score'], c['chunk_id']))[:5]

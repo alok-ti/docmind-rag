@@ -16,22 +16,22 @@ flowchart LR
     UI -->|same-origin proxy / SSE| API[FastAPI gateway]
     API -->|rate limit + hot context| R[(Redis)]
     API -->|upload| I[Section-aware ingestion]
-    I -->|1536-d embeddings| E[Embedding API]
+    I -->|768-d embeddings| E[Embedding API]
     I --> P[(Postgres + pgvector + FTS)]
     API -->|embed query| E
     API -->|parallel cosine + full-text| P
     P --> F[Weighted reciprocal rank fusion]
-    F --> X[Cross-encoder reranker]
+    F --> X[Cross-encoder reranker or RRF fallback]
     X --> G[Grounding prompt + generator]
     G -->|tokens, sources, telemetry| UI
     EV[Paired QA evaluation] -.-> P
 ```
 
-**Stack:** Python 3.11+, FastAPI, LangChain/OpenAI embeddings, PostgreSQL 16 + pgvector HNSW/GIN full-text search, Redis 7, Next.js App Router, TypeScript, Tailwind CSS. Reranking supports a low-RAM Cohere API adapter or an optional local `ms-marco-MiniLM-L-6-v2` cross-encoder. Eight realistic Markdown documents are included.
+**Stack:** Python 3.11+, FastAPI, Google Gemini embeddings and generation, PostgreSQL 16 + pgvector HNSW/GIN full-text search, Redis 7, Next.js App Router, TypeScript, Tailwind CSS. Reranking supports a low-RAM Cohere API adapter or an optional local `ms-marco-MiniLM-L-6-v2` cross-encoder. Eight realistic Markdown documents are included.
 
 ## Engineering decisions and limitations
 
-- **Hybrid, not just vector:** independent cosine and PostgreSQL English `ts_rank_cd` retrieval run concurrently; configurable weighted reciprocal rank fusion combines their top candidates before cross-encoder reranking. This is PostgreSQL FTS, **not BM25**. Local and API reranker scores have different scales; calibrate the threshold against labeled data.
+- **Hybrid, not just vector:** independent cosine and PostgreSQL English `ts_rank_cd` retrieval run concurrently; configurable weighted reciprocal rank fusion combines their top candidates before optional cross-encoder reranking. This is PostgreSQL FTS, **not BM25**. Local and API reranker scores have different scales; calibrate the threshold against labeled data. If API mode has no Cohere key, the top five RRF candidates are used directly, with **no relevance threshold**; RRF scores are not relevance scores, so grounding and refusal may be weaker.
 - **Section-aware windows:** heading and paragraph boundaries are preferred, with a default 500-token ceiling and approximately 15% overlap within a section. This preserves nearby context while limiting embedding cost; overlap increases storage. Citations store zero-based, end-exclusive character offsets into extracted text. PDF pages are separated and numbered; PDF visual headings are not inferred, and scanned PDFs need OCR. The current API returns the exact chunk, not surrounding document text.
 - **Hallucination control is not a guarantee:** the prompt requires citations to supplied spans and the app refuses without passing sources. The model is also instructed to refuse unsupported questions. Streaming outputs are not independently verified before delivery; claims, citations, and protection from malicious source instructions can fail. Inspect sources and do not rely on this for high-stakes decisions. Strict pre-delivery verification would require buffering and a separate validation gate, with additional latency and residual verification error.
 - **Low-RAM deployment:** Cohere reranking avoids bundling PyTorch. Local reranking needs `requirements-local.txt`, model download, and substantially more RAM. Redis caches context, not answers; application ingestion invalidates it. Out-of-band changes or a Redis failure during invalidation can leave cached context stale until its TTL expires.
@@ -39,7 +39,7 @@ flowchart LR
 
 ## Evaluation comparison
 
-The 30-question suite compares fixed-size/vector-only retrieval with section-aware hybrid retrieval and cross-encoder reranking using the same documents, generation prompt and questions. It uses a model judge, not ground truth human grading. **No measurements are claimed until you run it.**
+The 30-question suite compares fixed-size/vector-only retrieval with section-aware hybrid retrieval with configured reranking (or RRF-only fallback) using the same documents, generation prompt and questions. It uses a model judge, not ground truth human grading. **No measurements are claimed until you run it.**
 
 | Pipeline | Grounded-answer accuracy | Citation precision | Hallucination refusal | p50 latency | p95 latency |
 |---|---:|---:|---:|---:|---:|
@@ -52,15 +52,30 @@ python -m evals.run_eval                                             # full; wri
 python -m evals.benchmark_scale --chunks 1000 --queries 10           # optional retrieval-only smoke
 ```
 
-The full evaluation makes paid embedding, reranking, generation and judge requests. It creates and later drops a separate schema; it does not use or mutate the application's indexed data. Latency excludes setup, judge, HTTP, and cache. It is not a production performance claim. See [evals/README.md](evals/README.md) for exact metrics, costs, isolation, model-judge caveats and the optional 50k-chunk synthetic benchmark.
+The full evaluation makes Gemini embedding, generation and judge requests, and Cohere requests if configured; usage is subject to provider quotas and possible charges. It creates and later drops a separate schema; it does not use or mutate the application's indexed data. Latency excludes setup, judge, HTTP, and cache. It is not a production performance claim. See [evals/README.md](evals/README.md) for exact metrics, costs, isolation, model-judge caveats and the optional 50k-chunk synthetic benchmark.
+
+## Gemini model and existing databases
+
+`GEMINI_API_KEY` is the only required model API key. The requested code default `text-embedding-004` was [shut down on the Gemini Developer API](https://ai.google.dev/gemini-api/docs/deprecations); `.env.example` explicitly sets `GEMINI_EMBEDDING_MODEL=gemini-embedding-001`, which supports 768-dimensional embeddings. Keep that override when configuring the environment, or choose another supported model. `GEMINI_CHAT_MODEL` defaults to `gemini-2.5-flash`; check your project's current model access and free-tier quotas. The free tier may use submitted data to improve Google's products; review current provider terms before sending sensitive documents. The default 500-token chunk budget uses the bundled cl100k tokenizer, not the Gemini tokenizer; stay within the Gemini embedding model's input limits.
+
+Existing 1536-dimensional OpenAI vectors **cannot be mixed or converted** to Gemini vectors. Back up your database, stop ingestion and chat, then recreate the chunks table and re-ingest all documents. `backend/migrations/reset_chunks_768.sql` deletes **all chunks**, preserving document metadata but not recoverable uploaded file contents; re-upload originals afterward. Old document rows will have zero chunks, and seeding creates new rows. In a local Compose setup:
+
+```sh
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U docmind -d docmind < backend/migrations/reset_chunks_768.sql
+# Invalidate cached contexts immediately after the reset:
+docker compose exec redis redis-cli INCR docmind:corpus-version
+python -m backend.scripts.seed_docs
+```
+
+For a remote DB, run `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/migrations/reset_chunks_768.sql` and invalidate its Redis cache before reseeding. The included schema/migration fixes the index at 768 dimensions. Changing `EMBEDDING_DIMENSIONS` requires recreating the vector column and index with that dimension and re-embedding the entire corpus; do not mix embedding models even when their dimensions match. Redis cache keys also include the configured embedding model and dimensions.
 
 ## Local quickstart
 
-Prerequisites: Docker Compose, Python 3.11+, Node.js 20+, an OpenAI key, and a Cohere key for the default API reranker. External providers may incur charges.
+Prerequisites: Docker Compose, Python 3.11+, Node.js 20+, and a Gemini Developer API key. A Cohere key is optional; without it the system uses the RRF-only fallback. Free-tier availability, rate limits, data usage and costs depend on your Google project and region; verify provider terms before use.
 
 ```sh
 cp .env.example .env
-# Edit .env: set OPENAI_API_KEY and COHERE_API_KEY.
+# Edit .env: set GEMINI_API_KEY; COHERE_API_KEY is optional.
 docker compose up -d --wait
 python3 -m venv .venv
 source .venv/bin/activate
@@ -96,7 +111,7 @@ Provider interfaces, free-tier limits, network support, and pricing can change. 
 1. Create a Neon project or a Supabase project and database. Copy a **server-only** PostgreSQL connection URI. Use a direct connection or a session-capable pooler compatible with pgvector, TLS, and your host's IPv4/IPv6 connectivity. Require TLS (typically `?sslmode=require`) and URL-encode special characters in credentials.
 2. Enable the `vector` extension in the provider's SQL editor (Neon supports `CREATE EXTENSION IF NOT EXISTS vector`; Supabase may install it in an `extensions` schema). Ensure the database connection's `search_path` includes the schema containing the extension, for example `public,extensions` for a Supabase installation in `extensions`.
 3. Apply [`backend/schema.sql`](backend/schema.sql) in the SQL editor, or from a trusted machine with `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/schema.sql`. The user must be allowed to create tables and HNSW/GIN indexes. An existing volume or database is not automatically migrated. Verify with `SELECT extversion FROM pg_extension WHERE extname='vector';` and `SELECT count(*) FROM chunks;`.
-4. To seed the remote database, set `DATABASE_URL` and `OPENAI_API_KEY` in your local shell or `.env`, then run `python -m backend.scripts.seed_docs`. This creates real embeddings and incurs API usage. Redis invalidation uses `REDIS_URL`; configure it before seeding. Protect your connection string; never commit it.
+4. To seed the remote database, set `DATABASE_URL` and `GEMINI_API_KEY` in your local shell or `.env`, then run `python -m backend.scripts.seed_docs`. This creates real embeddings and uses Gemini API quota. Redis invalidation uses `REDIS_URL`; configure it before seeding. Protect your connection string; never commit it.
 
 ### 2. Upstash Redis
 
@@ -106,7 +121,7 @@ Provider interfaces, free-tier limits, network support, and pricing can change. 
 ### 3. FastAPI on Render, Railway, or Fly.io
 
 1. Create a Docker-based service from this repository; set its build context to the repository root and Dockerfile path to `backend/Dockerfile`. A local equivalent is `docker build -f backend/Dockerfile -t docmind-api .`.
-2. Set server-side secrets: `DATABASE_URL`, `REDIS_URL`, `OPENAI_API_KEY`, `COHERE_API_KEY`; set `RERANKER_PROVIDER=api`, `OPENAI_CHAT_MODEL`, and `RERANK_RELEVANCE_THRESHOLD` as appropriate. Use the remaining `.env.example` settings to tune limits and retrieval. Do not bundle secrets into the image. The container listens on the host-provided `PORT` (or 8000), and `/health` checks PostgreSQL, pgvector and Redis.
+2. Set server-side secrets: `DATABASE_URL`, `REDIS_URL`, `GEMINI_API_KEY`, optionally `COHERE_API_KEY`; set `RERANKER_PROVIDER=api`, `GEMINI_CHAT_MODEL`, and `RERANK_RELEVANCE_THRESHOLD` as appropriate. Use the remaining `.env.example` settings to tune limits and retrieval. Do not bundle secrets into the image. The container listens on the host-provided `PORT` (or 8000), and `/health` checks PostgreSQL, pgvector and Redis.
 3. Set `PUBLIC_DEMO_MODE=false` and a strong `DOCMIND_API_KEY` or configure `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE` for private use. The included frontend supports the API-key option via Workspace access; it does not provide a JWT login. Do not expose a privileged shared key to untrusted users. For a public demo, add an external abuse-control gateway and budget limits before enabling demo mode. Use TLS, restrict network access, and secure provider credentials.
 4. Deploy and verify `/health`. Seed documents separately as above. The API image intentionally excludes the sample documents and local reranker model. Free-tier sleep, network limits, request timeouts, concurrent connection limits and model API costs affect availability.
 
