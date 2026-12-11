@@ -1,13 +1,13 @@
 # Evaluation and scale benchmark
 
-## Paired QA comparison
+## Legacy fixed-window QA comparison
 
 From the repository root, after starting PostgreSQL/pgvector and configuring `.env`:
 
 ```sh
 source .venv/bin/activate
-python -m evals.run_eval --limit 3 --output evals/smoke_results.json
-python -m evals.run_eval
+python -m evals.run_eval --mode legacy --limit 3 --output evals/smoke_results.json
+python -m evals.run_eval --mode legacy
 ```
 
 The full run evaluates 30 manually authored questions (10 single-hop, 10 multi-hop, 10 unanswerable). It creates a uniquely named temporary **schema** in the configured database, builds separate indexes from the same sample Markdown documents and drops the schema on completion or ordinary failure. The database user needs CREATE schema/table/index privileges, the pgvector extension, and enough space. A hard kill or lost connection can leave an `eval_<uuid>` schema; inspect before manually dropping it. The existing application tables are never modified. Do not run against production without approval.
@@ -30,3 +30,11 @@ python -m evals.benchmark_scale --chunks 50000 --queries 100
 Creates an isolated `bench_<uuid>` schema with random vectors with `EMBEDDING_DIMENSIONS` dimensions (768 by default) and generated text, builds HNSW cosine and GIN indexes, and measures p50/p95 for concurrent dense + full-text retrieval, including per-query DB connection overhead. A seeded Postgres random stream and deterministic query IDs permit reproducible input generation. Query-vector selection happens before timing. Planner sequential scans are disabled to exercise the indexes. This does **not** include embeddings, RRF, reranking, generation, HTTP, or cache, and synthetic vector distributions are not representative of real semantic retrieval. Report it as synthetic retrieval-only latency, never as end-to-end chat latency. Database load, disk, RAM, provider and region all affect results.
 
 A 50k run stores at least ~150 MB of raw vectors at 768 dimensions plus table, WAL, and HNSW/GIN overhead; index construction can require substantial RAM and time. Free-tier quotas may be insufficient. It deletes the temporary schema on normal completion/error; a hard kill may leave it behind. JSON output defaults to `evals/scale_results.json` and is ignored by Git.
+
+## Three-way ablation and dashboard artifact
+
+`python -m evals.run_eval` now defaults to a three-strategy ablation: dense-only, hybrid RRF, and hybrid RRF plus the configured cross-encoder and confidence gate. All three use the same isolated section-split corpus; contextual indexing follows `ENABLE_CONTEXTUAL_RETRIEVAL`. The detailed results remain in ignored `evals/results.json`; a versioned summary is written atomically to `backend/data/benchmarks.json`. Commit that summary and redeploy the **backend**, because the endpoint reads the file from the backend image. The frontend reads the live endpoint through its API proxy. The previous fixed-size comparison remains available as `python -m evals.run_eval --mode legacy`.
+
+`recall_at_5` is the fraction of gold **documents** found among the first five chunks, averaged over answerable questions; MRR is reciprocal rank of the first chunk from a gold document. The dataset does not have gold chunk labels, so neither is chunk-level recall/MRR. Citation precision is micro-averaged across citation occurrences and judged by Gemini. Refusal accuracy is a model-judged binary classification of clean refusal versus expected answerability, not factual answer accuracy. Retrieval latency includes query embedding, search, and (for the reranked arm) reranking; it excludes generation and judging. Separate total latency includes retrieval and generation but excludes judging. One pass is noisy and provider settings/thresholds affect comparability.
+
+A missing Cohere key or Cohere fallback makes the cross-encoder arm unavailable for that case; fallback scores are never reported as cross-encoder measurements. `--limit` and missing arms produce `status: partial`, never `complete`. Limited runs default to `evals/smoke_benchmarks.json` instead of overwriting the published backend artifact; pass `--artifact` explicitly to choose another path. The `not_run` artifact contains no invented measurements. To include a synthetic retrieval-only scale run, first run `python -m evals.benchmark_scale`, then rerun the ablation: the runner imports `evals/scale_results.json` if present. Tests and production data are not substituted for the golden sample corpus. Contextualization, embeddings, answers and judging use network quota and may incur costs; a full three-arm run can require up to 90 answer and 90 judge calls plus embedding and prefix calls.

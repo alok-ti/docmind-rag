@@ -36,6 +36,7 @@ export function PipelineInspector({ sources, meta, open }: Props) {
         {sources.map(source => <div className="inspector-source" key={`${source.chunk_id}-${source.citation}`}>
           <button className="inspector-source-title" onClick={() => open(source)}><span className="inspector-citation">[{source.citation}]</span><FileText size={13} /><span><strong>{source.document_title.replace(/[-_]+/g, ' ')}</strong><small>{source.section_heading || 'Untitled section'}</small></span><span className="inspect-open">VIEW ↗</span></button>
           <div className="score-grid"><Score label="DENSE" value={source.similarity} max={max('similarity')} /><Score label="HYBRID · RRF" value={source.rrf_score} max={max('rrf_score')} /><Score label="CROSS-ENCODER" value={source.rerank_score} max={max('rerank_score')} /></div>
+          {source.context_prefix && <div className="retrieval-context"><span>RETRIEVAL CONTEXT · NOT CITED</span><p>{source.context_prefix}</p></div>}
           {source.ranking_method?.startsWith('rrf') && <div className="fallback-note">RRF fallback · no cross-encoder score available</div>}
         </div>)}
       </> : <div className="inspector-empty">No sources were returned for this response.</div>}

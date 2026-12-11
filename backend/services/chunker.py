@@ -1,13 +1,12 @@
 """Section-aware chunking. Offsets refer to the extracted, concatenated document text."""
 from dataclasses import dataclass
-from io import BytesIO
 import bisect
 import os
 from pathlib import Path
 import re
 
 import tiktoken
-from pypdf import PdfReader
+from backend.services.pdf_parser import extract_pdf
 
 
 @dataclass(frozen=True)
@@ -29,15 +28,7 @@ ENCODING = tiktoken.get_encoding('cl100k_base')
 
 def extract(data: bytes, source_type: str) -> tuple[str, list[tuple[int, int, int | None]]]:
     if source_type == 'pdf':
-        reader = PdfReader(BytesIO(data))
-        parts = [page.extract_text() or '' for page in reader.pages]
-        text = '\n\n'.join(parts)
-        pages = []
-        pos = 0
-        for i, part in enumerate(parts):
-            pages.append((pos, pos + len(part), i + 1))
-            pos += len(part) + 2
-        return text, pages
+        return extract_pdf(data)
     if source_type not in ('md', 'txt'):
         raise ValueError('Supported file types: pdf, md, txt')
     text = data.decode('utf-8-sig')
@@ -52,7 +43,7 @@ def split_document(data: bytes, source_type: str, max_tokens: int = 500) -> tupl
     current_heading = None
     for page_start, page_end, page_number in pages:
         page = text[page_start:page_end]
-        matches = list(HEADING.finditer(page)) if source_type != 'pdf' else []
+        matches = list(HEADING.finditer(page))
         sections = []
         start = 0
         for match in matches:
@@ -63,11 +54,37 @@ def split_document(data: bytes, source_type: str, max_tokens: int = 500) -> tupl
             start = match.start()
         if start < len(page):
             sections.append((start, len(page), current_heading))
+        protected = []
+        table_pattern = re.compile(r'(?m)^\|[^\n]*\|[ \t]*\n\|[ \t]*:?-{3,}[^\n]*\|[ \t]*(?:\n\|[^\n]*\|[ \t]*)*')
         for a, b, heading in sections:
+            cursor = a
+            for match in table_pattern.finditer(page, a, b):
+                if match.start() > cursor:
+                    protected.append((cursor, match.start(), heading, False))
+                start = match.start()
+                for row in match.group().splitlines(keepends=True):
+                    # Keep contiguous table rows together while they fit the window.
+                    row_end = start + len(row)
+                    if protected and protected[-1][3] and protected[-1][2] == heading and protected[-1][1] == start:
+                        prev = protected[-1]
+                        if len(ENCODING.encode(page[prev[0]:row_end], disallowed_special=())) <= max_tokens:
+                            protected[-1] = (prev[0], row_end, heading, True)
+                        else:
+                            protected.append((start, row_end, heading, True))
+                    else:
+                        protected.append((start, row_end, heading, True))
+                    start = row_end
+                cursor = match.end()
+            if cursor < b:
+                protected.append((cursor, b, heading, False))
+        for a, b, heading, is_table in protected:
             section = page[a:b]
+            if is_table:
+                if section.strip():
+                    chunks.append(Chunk(section, heading, page_number, page_start + a, page_start + b))
+                continue
             # Map token byte boundaries back to character boundaries, including Unicode.
             tokens = ENCODING.encode(section, disallowed_special=())
-            raw = section.encode('utf-8')
             byte_offsets = [0]
             for token in tokens:
                 byte_offsets.append(byte_offsets[-1] + len(ENCODING.decode_single_token_bytes(token)))

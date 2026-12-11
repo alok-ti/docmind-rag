@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState, Fragment, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { ArrowDown, ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, CircleHelp, Copy, FileText, Filter, KeyRound, Library, LoaderCircle, Menu, PanelLeftClose, Plus, ShieldCheck, Sparkles, Square, UploadCloud, X } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUp, BarChart3, BookOpen, Check, ChevronDown, CircleHelp, Copy, FileText, Filter, KeyRound, Library, LoaderCircle, Menu, PanelLeftClose, Plus, ShieldCheck, Sparkles, Square, UploadCloud, X } from 'lucide-react';
 import { ApiError, getDocuments, streamChat, uploadDocument, type DocumentItem, type HistoryItem, type Source, type Telemetry } from '../lib/api';
 import { PipelineInspector, TelemetryStrip } from './pipeline-inspector';
+import BenchmarksModal from './benchmarks-modal';
 
 type Message = { id: string; role: 'user' | 'assistant'; text: string; sources: Source[]; meta?: Telemetry; error?: string; done?: boolean; failed?: boolean };
 const starters = [
@@ -44,6 +45,7 @@ function Answer({ text, sources, open }: { text: string; sources: Source[]; open
 }
 
 export default function Workspace() {
+  const [benchmarksOpen, setBenchmarksOpen] = useState(false);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [documentsLoading, setDocumentsLoading] = useState(true);
   const [waking, setWaking] = useState(false);
@@ -193,7 +195,7 @@ export default function Workspace() {
     </aside>
 
     <section className="main-panel">
-      <header className="topbar"><div className="topbar-left"><button className="mobile-menu icon-button" onClick={() => setMobileLibrary(true)} aria-label="Open document library"><Menu size={19} /></button><div className="breadcrumb"><span>Workspace</span><span className="breadcrumb-slash">/</span><strong>Ask DocMind</strong></div></div><div className="topbar-right"><span className="topbar-status"><span /> KNOWLEDGE WORKSPACE</span><button className="top-new" onClick={newChat}><Plus size={14} /> New chat</button></div></header>
+      <header className="topbar"><div className="topbar-left"><button className="mobile-menu icon-button" onClick={() => setMobileLibrary(true)} aria-label="Open document library"><Menu size={19} /></button><div className="breadcrumb"><span>Workspace</span><span className="breadcrumb-slash">/</span><strong>Ask DocMind</strong></div></div><div className="topbar-right"><button className="architecture-button" onClick={() => setBenchmarksOpen(true)}><BarChart3 size={14} /> <span>Architecture &amp; Evals</span></button><span className="topbar-status"><span /> KNOWLEDGE WORKSPACE</span><button className="top-new" onClick={newChat}><Plus size={14} /> New chat</button></div></header>
       <div className="chat-scroll" ref={scrollRef} onScroll={e => { const el = e.currentTarget; const near = el.scrollHeight - el.scrollTop - el.clientHeight < 120; follow.current = near; setShowScroll(!near); }}>
         {messages.length === 0 ? <div className="welcome">
           <div className="welcome-eyebrow"><span className="eyebrow-dot" /> YOUR KNOWLEDGE, CONNECTED</div>
@@ -215,6 +217,7 @@ export default function Workspace() {
     <aside className={`source-panel ${source ? 'source-panel-open' : ''}`} aria-label="Source preview" aria-hidden={!source}>
       {source && <><div className="source-top"><div><div className="source-overline">THE DETAILS</div><h2>Source preview</h2></div><button className="icon-button" onClick={() => setSource(null)} aria-label="Close source preview"><X size={19} /></button></div><div className="source-body"><div className="source-badge"><BookOpen size={13} /> SOURCE {String(source.citation).padStart(2, '0')}</div><div className="source-file-icon"><FileText size={23} /></div><h3>{niceTitle(source.document_title)}</h3><div className="source-description">The document excerpt used to inform this answer.</div><div className="source-stats"><div><span>SECTION</span><strong>{source.section_heading || 'Untitled section'}</strong></div><div><span>DENSE SIMILARITY</span><strong>{source.similarity != null && Number.isFinite(source.similarity) ? source.similarity.toFixed(3) : '—'}</strong></div><div><span>RRF SCORE</span><strong>{source.rrf_score != null && Number.isFinite(source.rrf_score) ? source.rrf_score.toFixed(4) : '—'}</strong></div><div><span>RERANK SCORE</span><strong>{source.rerank_score != null && Number.isFinite(source.rerank_score) ? source.rerank_score.toFixed(3) : (source.ranking_method?.startsWith('rrf') ? 'Not reranked' : '—')}</strong></div>{source.page_number && <div><span>PAGE</span><strong>{source.page_number}</strong></div>}</div><div className="excerpt-label"><span>EXACT CITED EXCERPT</span><button className="copy-excerpt" onClick={() => void copyExcerpt()}><Copy size={12} /> Copy excerpt</button></div><div className="excerpt" ref={excerptRef}><mark>{source.content}</mark></div><div className="offset-note"><Check size={14} /> <span>chars {source.char_start}–{source.char_end} in extracted text. Surrounding document text is not available from the current API.</span></div></div><div className="source-footer"><ShieldCheck size={15} /><span>Review the source to verify the answer.</span></div></>}
     </aside>
+    {benchmarksOpen && <BenchmarksModal apiKey={apiKey} close={() => setBenchmarksOpen(false)} />}
     {toast && <div className="toast" role="status">{toast.toLowerCase().includes('fail') || toast.toLowerCase().includes('unable') ? <CircleHelp size={15} /> : <Check size={15} />}{toast}<button onClick={() => setToast('')} aria-label="Dismiss notification"><X size={14} /></button></div>}
     {source && <button className="source-scrim" aria-label="Close source preview" onClick={() => setSource(null)} />}
   </main>;

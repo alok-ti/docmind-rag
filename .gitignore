@@ -12,3 +12,5 @@ evals/results.json.tmp
 evals/scale_results.json
 evals/smoke_results.json
 evals/scale_smoke.json
+
+evals/smoke_benchmarks.json
