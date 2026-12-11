@@ -1,11 +1,11 @@
-export type DocumentItem = { id: number; title: string; source_type: string; chunk_count: number };
+export type DocumentItem = { id: number; title: string; source_type: string; chunk_count: number; is_sample?: boolean; session_id?: string | null; expires_at?: string | null };
 export type Source = {
   citation: number; chunk_id: number; document_id: number; chunk_index: number;
   document_title: string; source_type: string; section_heading: string | null;
   page_number: number | null; content: string; char_start: number; char_end: number;
-  context_prefix?: string | null; similarity?: number | null; rerank_score: number | null; rrf_score?: number | null; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; document_metadata: Record<string, unknown>;
+  context_prefix?: string | null; similarity?: number | null; rerank_score: number | null; rrf_score?: number | null; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder' | 'summary'; document_metadata: Record<string, unknown>;
 };
-export type Telemetry = { latency_ms: number; ttft_ms?: number | null; cache_hit: boolean; retrieval_ms: number; rerank_ms: number; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; rewritten_query?: string | null; refused?: boolean; invalid_citations?: number[] };
+export type Telemetry = { latency_ms: number; ttft_ms?: number | null; cache_hit: boolean; retrieval_ms: number; rerank_ms: number; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder' | 'summary'; route?: 'fact_lookup' | 'doc_summary' | 'comparison'; sub_queries?: string[] | null; rewritten_query?: string | null; refused?: boolean; invalid_citations?: number[] };
 export type HistoryItem = { role: 'user' | 'assistant'; content: string };
 export type ChatPayload = { query: string; document_ids?: number[]; history?: HistoryItem[] };
 
@@ -25,13 +25,21 @@ export type BenchmarkData = {
 
 export type StreamHandlers = { sources: (sources: Source[]) => void; token: (text: string) => void; meta: (meta: Telemetry) => void; error: (message: string) => void };
 
-function headers(apiKey: string): HeadersInit { return apiKey ? { 'X-API-Key': apiKey } : {}; }
+function headers(apiKey: string): Record<string, string> {
+  const result: Record<string, string> = apiKey ? { 'X-API-Key': apiKey } : {};
+  if (typeof window !== 'undefined') {
+    let id = localStorage.getItem('docmind_session_id');
+    if (!id || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) { id = crypto.randomUUID(); localStorage.setItem('docmind_session_id', id); }
+    result['X-Session-Id'] = id;
+  }
+  return result;
+}
 export class ApiError extends Error { constructor(message: string, public status: number) { super(message); this.name = 'ApiError'; } }
 async function assertOk(response: Response) {
   if (response.ok) return;
   if (response.status === 429) {
     const retry = response.headers.get('Retry-After');
-    throw new ApiError(`Too many requests. ${retry ? `Please try again in ${retry} seconds.` : 'Please wait a moment and try again.'}`, response.status);
+    throw new ApiError(`Rate limit reached — ${retry && Number.isFinite(Number(retry)) ? `please retry in ${Math.max(1, Math.ceil(Number(retry) / 60))} minutes` : 'please retry later'}.`, response.status);
   }
   if (response.status === 401) throw new ApiError('Access denied. Check your API key and try again.', response.status);
   let detail = '';
@@ -48,9 +56,15 @@ export async function getBenchmarks(apiKey: string, signal?: AbortSignal): Promi
   await assertOk(response);
   return response.json();
 }
-export async function uploadDocument(file: File, apiKey: string): Promise<void> {
+export async function uploadDocument(file: File, apiKey: string): Promise<{ deduplicated?: boolean }> {
   const form = new FormData(); form.append('file', file);
   const response = await fetch('/api/v1/documents/ingest', { method: 'POST', headers: headers(apiKey), body: form });
+  await assertOk(response);
+  return response.json();
+}
+
+export async function deleteDocument(id: number, apiKey: string): Promise<void> {
+  const response = await fetch(`/api/v1/documents/${id}`, { method: 'DELETE', headers: headers(apiKey) });
   await assertOk(response);
 }
 

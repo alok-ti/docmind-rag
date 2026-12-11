@@ -73,8 +73,8 @@ def test_stream_scope_rewrite_ttft_and_invalid_citation():
         response = TestClient(app).post('/api/v1/chat/stream', json={'query': 'What about it?', 'document_ids': [7, 7], 'history': history})
     assert response.status_code == 200
     assert len(rewrite.call_args.args[1]) == 6
-    get.assert_called_once_with('Standalone question', [7])
-    retrieve.assert_called_once_with('Standalone question', [7])
+    get.assert_called_once_with('Standalone question', [7], None, 'fact_lookup')
+    retrieve.assert_called_once_with('Standalone question', [7], None)
     meta = parse(response.text)[-1][1]
     assert meta['rewritten_query'] == 'Standalone question'
     assert meta['ttft_ms'] is not None and meta['ttft_ms'] >= 0
@@ -84,7 +84,7 @@ def test_stream_scope_rewrite_ttft_and_invalid_citation():
 def test_confidence_refusal_skips_generation():
     source = {'chunk_id': 1, 'content': 'weak', 'ranking_method': 'cross_encoder', 'rerank_score': 0.01}
     with patch('backend.services.gateway.check_limit', return_value=(True, 0)), \
-         patch('backend.main.cache.get_context', return_value=([source], 'key')), \
+         patch('backend.main.cache.get_context', return_value=([source], 'key')), patch('backend.main.cached_sources_visible', return_value=True), \
          patch('backend.main.stream_answer') as generate:
         response = TestClient(app).post('/api/v1/chat/stream', json={'query': 'q'})
     output = parse(response.text)

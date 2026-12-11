@@ -55,7 +55,7 @@ test('429 reports Retry-After to the user', async () => {
   const oldFetch = global.fetch;
   try {
     global.fetch = async () => new Response('', { status: 429, headers: { 'Retry-After': '12' } });
-    await assert.rejects(streamChat({ query: 'q' }, '', {}, new AbortController().signal), error => error instanceof ApiError && error.status === 429 && error.message.includes('12 seconds'));
+    await assert.rejects(streamChat({ query: 'q' }, '', {}, new AbortController().signal), error => error instanceof ApiError && error.status === 429 && error.message.includes('1 minutes'));
   } finally { global.fetch = oldFetch; }
 });
 

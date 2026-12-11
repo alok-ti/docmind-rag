@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, Fragment, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { ArrowDown, ArrowRight, ArrowUp, BarChart3, BookOpen, Check, ChevronDown, CircleHelp, Copy, FileText, Filter, KeyRound, Library, LoaderCircle, Menu, PanelLeftClose, Plus, ShieldCheck, Sparkles, Square, UploadCloud, X } from 'lucide-react';
-import { ApiError, getDocuments, streamChat, uploadDocument, type DocumentItem, type HistoryItem, type Source, type Telemetry } from '../lib/api';
+import { ArrowDown, ArrowRight, ArrowUp, BarChart3, BookOpen, Check, ChevronDown, CircleHelp, Copy, FileText, Filter, KeyRound, Library, LoaderCircle, Menu, PanelLeftClose, Plus, ShieldCheck, Sparkles, Square, Trash2, UploadCloud, X } from 'lucide-react';
+import { ApiError, deleteDocument, getDocuments, streamChat, uploadDocument, type DocumentItem, type HistoryItem, type Source, type Telemetry } from '../lib/api';
 import { PipelineInspector, TelemetryStrip } from './pipeline-inspector';
 import BenchmarksModal from './benchmarks-modal';
 
@@ -115,11 +115,16 @@ export default function Workspace() {
   const upload = async (file?: File) => {
     if (!file || uploading) return;
     if (!/\.(pdf|md|txt)$/i.test(file.name)) { setLibraryError('Please upload a PDF, Markdown, or text file.'); if (fileInput.current) fileInput.current.value = ''; return; }
-    if (file.size > 20 * 1024 * 1024) { setLibraryError('This file exceeds the 20 MiB upload limit.'); if (fileInput.current) fileInput.current.value = ''; return; }
+    if (file.size > 5 * 1024 * 1024) { setLibraryError('This file exceeds the 5 MiB upload limit.'); if (fileInput.current) fileInput.current.value = ''; return; }
     setUploading(true); setLibraryError('');
-    try { await uploadDocument(file, apiKey); setToast(`${file.name} indexed successfully`); await refreshDocuments(); }
-    catch (error) { const message = error instanceof Error ? error.message : 'Upload failed. Please try again.'; setLibraryError(message); setToast('Upload failed'); }
+    try { const result = await uploadDocument(file, apiKey); setToast(result.deduplicated ? 'Document already indexed — skipped duplicate embedding' : `${file.name} indexed successfully`); await refreshDocuments(); }
+    catch (error) { const message = error instanceof Error ? error.message : 'Upload failed. Please try again.'; setLibraryError(message); setToast(error instanceof ApiError && error.status === 429 ? message : 'Upload failed'); }
     finally { setUploading(false); if (fileInput.current) fileInput.current.value = ''; }
+  };
+  const removeDocument = async (doc: DocumentItem) => {
+    if (!window.confirm(`Delete ${doc.title} from this session?`)) return;
+    try { await deleteDocument(doc.id, apiKey); setSelectedIds(ids => ids.filter(id => id !== doc.id)); setToast('Document deleted'); await refreshDocuments(); }
+    catch (error) { setToast(error instanceof Error ? error.message : 'Unable to delete document'); }
   };
   const send = async (question: string) => {
     const trimmed = question.trim();
@@ -145,7 +150,7 @@ export default function Workspace() {
       }, controller.signal);
     } catch (error) {
       if (controller.signal.aborted) update({ error: 'Response stopped.', failed: true });
-      else update({ error: error instanceof Error ? error.message : 'Something went wrong. Please try again.', failed: true });
+      else { const message = error instanceof Error ? error.message : 'Something went wrong. Please try again.'; update({ error: message, failed: true }); if (error instanceof ApiError && error.status === 429) setToast(message); }
     } finally {
       update({ done: true });
       if (aborter.current === controller) { aborter.current = null; setBusy(false); }
@@ -179,13 +184,13 @@ export default function Workspace() {
         {waking && <div className="waking-status" role="status"><LoaderCircle size={13} className="animate-spin" /> Waking up backend server... <small>Retrying if needed</small></div>}
         <div className="document-list">
           {!documentsLoading && !libraryError && documents.length > 0 && <button className={`all-documents ${selectedIds.length === 0 ? 'all-documents-active' : ''}`} onClick={() => setSelectedIds([])}><span className="all-doc-icon"><Library size={13} /></span> All Documents <span>{selectedIds.length === 0 ? 'ACTIVE' : 'CLEAR FILTER'}</span></button>}
-          {documentsLoading ? [1, 2, 3, 4].map(i => <div className="doc-skeleton" key={i}><span /><div><b /><i /></div></div>) : documents.length ? documents.map(doc => <label className={`document-item document-select ${selectedIds.includes(doc.id) ? 'document-selected' : ''}`} key={doc.id} title={doc.title}><input type="checkbox" checked={selectedIds.includes(doc.id)} disabled={!selectedIds.includes(doc.id) && selectedIds.length >= 100} onChange={e => setSelectedIds(prev => e.target.checked ? [...prev, doc.id] : prev.filter(id => id !== doc.id))} aria-label={`Search ${niceTitle(doc.title)}`} /><FileText size={15} /><div><span>{niceTitle(doc.title)}</span><small>{doc.chunk_count} {doc.chunk_count === 1 ? 'chunk' : 'chunks'}</small></div></label>) : !libraryError && <div className="empty-library">No documents indexed yet.<br />Add one below to get started.</div>}
+          {documentsLoading ? [1, 2, 3, 4].map(i => <div className="doc-skeleton" key={i}><span /><div><b /><i /></div></div>) : documents.length ? documents.map(doc => <div className="document-row" key={doc.id}><label className={`document-item document-select ${selectedIds.includes(doc.id) ? 'document-selected' : ''}`} title={doc.title}><input type="checkbox" checked={selectedIds.includes(doc.id)} disabled={!selectedIds.includes(doc.id) && selectedIds.length >= 100} onChange={e => setSelectedIds(prev => e.target.checked ? [...prev, doc.id] : prev.filter(id => id !== doc.id))} aria-label={`Search ${niceTitle(doc.title)}`} /><FileText size={15} /><div><span>{niceTitle(doc.title)}</span><small>{doc.chunk_count} {doc.chunk_count === 1 ? 'chunk' : 'chunks'} · {doc.is_sample || !doc.session_id ? 'Sample' : 'Session • 24h'}</small></div></label>{!doc.is_sample && doc.session_id && <button className="document-delete" onClick={() => void removeDocument(doc)} aria-label={`Delete ${doc.title}`}><Trash2 size={13} /></button>}</div>) : !libraryError && <div className="empty-library">No documents indexed yet.<br />Add one below to get started.</div>}
         </div>
         <div className={`upload-zone ${dragging ? 'upload-zone-active' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={e => { e.preventDefault(); setDragging(false); }} onDrop={e => { e.preventDefault(); setDragging(false); void upload(e.dataTransfer.files[0]); }}>
           <input ref={fileInput} type="file" accept=".pdf,.md,.txt" className="sr-only" onChange={e => void upload(e.target.files?.[0])} />
           <button onClick={() => fileInput.current?.click()} disabled={uploading} aria-label="Upload a document">
             {uploading ? <LoaderCircle size={17} className="animate-spin" /> : <UploadCloud size={17} />}
-            <span>{uploading ? 'Uploading & indexing…' : <><strong>Click to upload</strong> or drag & drop</>}</span><small>PDF, MD or TXT · up to 20 MB</small>
+            <span>{uploading ? 'Uploading & indexing…' : <><strong>Click to upload</strong> or drag & drop</>}</span><small>PDF, MD or TXT · up to 5 MB</small>
           </button>
         </div>
         <div className="side-label prompts-label"><span>TRY ASKING</span><Sparkles size={13} /></div>

@@ -14,7 +14,8 @@ function Score({ label, value, max }: { label: string; value: number | null | un
 export function TelemetryStrip({ meta, sourceCount }: { meta: Telemetry; sourceCount: number }) {
   const fallback = (meta.ranking_method ?? '').startsWith('rrf');
   return <div className="engineering-telemetry" aria-label="Response telemetry">
-    <span className="telemetry-badge telemetry-method"><GitMerge size={12} />{meta.ranking_method ? (fallback ? 'RRF Fallback' : 'Cross-Encoder') : 'Hybrid retrieval'}</span>
+    <span className="telemetry-badge telemetry-method"><GitMerge size={12} />{meta.ranking_method === 'summary' ? 'Document overview' : meta.ranking_method ? (fallback ? 'RRF Fallback' : 'Cross-Encoder') : 'Hybrid retrieval'}</span>
+    {meta.route && <span className="telemetry-badge">{meta.route === 'fact_lookup' ? 'Fact Lookup' : meta.route === 'doc_summary' ? 'Summary' : 'Comparison'}</span>}
     {meta.ttft_ms != null && <span className="telemetry-badge"><Timer size={12} />TTFT: {Math.round(meta.ttft_ms)}ms</span>}
     <span className="telemetry-badge">Retrieval: {Math.round(meta.retrieval_ms)}ms</span>
     <span className="telemetry-badge">Rerank: {Math.round(meta.rerank_ms)}ms</span>
@@ -31,6 +32,7 @@ export function PipelineInspector({ sources, meta, open }: Props) {
   return <details className="pipeline-inspector">
     <summary><span><Activity size={14} /> Inspect Retrieval Pipeline <em>({sources.length} {sources.length === 1 ? 'source' : 'sources'})</em></span><ChevronDown size={14} className="inspector-chevron" /></summary>
     <div className="inspector-content">
+      {meta?.route === 'comparison' && !!meta.sub_queries?.length && <div className="rewritten-query"><GitMerge size={13} /><span>Sub-queries: {meta.sub_queries.join(' · ')}</span></div>}
       {meta?.rewritten_query && <div className="rewritten-query"><GitMerge size={13} /><span>Rewritten query: <strong>“{meta.rewritten_query}”</strong></span></div>}
       {sources.length ? <><div className="inspector-hint">Returned source scores <span>Bars show relative absolute magnitude, not probabilities.</span></div>
         {sources.map(source => <div className="inspector-source" key={`${source.chunk_id}-${source.citation}`}>

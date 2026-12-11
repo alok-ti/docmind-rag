@@ -2,10 +2,12 @@
 import hashlib
 import hmac
 import math
+import ipaddress
+import logging
 import uuid
 
 import jwt
-from fastapi import Request
+from fastapi import Request, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
@@ -48,8 +50,8 @@ def identity(request: Request) -> str | None:
         except (jwt.PyJWTError, TypeError, AttributeError):
             return None
     if s.public_demo_mode:
-        # Trust the direct socket address, not client-supplied forwarding headers.
-        return 'ip:' + (request.client.host if request.client else 'unknown')
+        # Behind the configured proxy use the same client identity as endpoint limits.
+        return 'ip:' + client_ip(request)
     return None
 
 
@@ -72,10 +74,38 @@ async def gateway(request: Request, call_next):
                             headers={'WWW-Authenticate': 'Bearer'})
     try:
         allowed, wait = await run_in_threadpool(check_limit, subject)
-    except RedisError:
-        # Fail closed: otherwise Redis failure silently disables abuse protection.
-        return JSONResponse(status_code=503, content={'detail': 'Rate limiter unavailable'})
+    except Exception:
+        logging.getLogger(__name__).warning('Rate limiter unavailable; allowing request', exc_info=True)
+        return await call_next(request)
     if not allowed:
         return JSONResponse(status_code=429, content={'detail': 'Rate limit exceeded'},
                             headers={'Retry-After': str(wait)})
     return await call_next(request)
+
+
+def client_ip(request: Request) -> str:
+    # Deploy only behind a proxy that overwrites X-Forwarded-For.
+    value = request.headers.get('x-forwarded-for', '').split(',')[0].strip()
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return request.client.host if request.client else 'unknown'
+
+
+def hourly_limit(kind: str):
+    async def dependency(request: Request):
+        settings = get_settings()
+        limit = settings.rate_limit_chat_per_hour if kind == 'chat' else settings.rate_limit_ingest_per_hour
+        bucket = hashlib.sha256(client_ip(request).encode()).hexdigest()
+        def check():
+            with client() as redis:
+                allowed, wait = redis.eval(SLIDING_WINDOW, 1, f'docmind:rate:{kind}:{bucket}', 3600000, limit, uuid.uuid4().hex)
+                return bool(allowed), math.ceil(wait / 1000)
+        try:
+            allowed, wait = await run_in_threadpool(check)
+        except Exception:
+            logging.getLogger(__name__).warning('Hourly rate limiter unavailable; allowing request', exc_info=True)
+            return
+        if not allowed:
+            raise HTTPException(status_code=429, detail='Rate limit reached; please retry later.', headers={'Retry-After': str(wait)})
+    return dependency

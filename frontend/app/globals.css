@@ -118,3 +118,7 @@ button { cursor:pointer; } button:disabled { cursor:not-allowed; } button:focus-
 .retrieval-context { margin-top:11px; padding:8px 9px; border-left:2px solid #d9ddf9; background:#f8f9ff; border-radius:0 5px 5px 0; }
 .retrieval-context span { color:#8c97c1; font-size:8px; font-weight:750; letter-spacing:.5px; }
 .retrieval-context p { color:#8994a3; font-size:10px; line-height:1.55; margin:4px 0 0; }
+.document-row { display:flex; align-items:center; min-width:0; }
+.document-row .document-item { flex:1; min-width:0; }
+.document-delete { flex:none; color:#a6aebb; padding:6px; border-radius:5px; }
+.document-delete:hover { color:#b96e69; background:#fff4f3; }
