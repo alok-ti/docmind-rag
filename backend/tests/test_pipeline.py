@@ -97,7 +97,7 @@ def test_stream_reports_generation_error():
         raise RuntimeError('provider failure')
 
     with patch('backend.services.gateway.check_limit', return_value=(True, 0)), \
-         patch('backend.main.cache.get_context', return_value=([row(1)], 'key')), \
+         patch('backend.main.cache.get_context', return_value=([{**row(1), 'rerank_score': 0.9}], 'key')), \
          patch('backend.main.stream_answer', side_effect=broken):
         response = TestClient(app).post('/api/v1/chat/stream', json={'query': 'hello'})
     assert [name for name, _ in events(response.text)] == ['sources', 'token', 'error', 'meta']
@@ -110,7 +110,7 @@ def test_missing_cohere_key_falls_back_without_threshold():
     with patch('backend.services.reranker.get_settings', return_value=SimpleNamespace(reranker_provider='api', cohere_api_key='')):
         result = rerank('question', candidates)
     assert [item['chunk_id'] for item in result] == [1, 2, 3, 4, 5]
-    assert all(item['rerank_score'] is None and item['ranking_method'] == 'rrf' for item in result)
+    assert all(item['rerank_score'] is None and item['ranking_method'] == 'rrf_fallback' for item in result)
 
 
 def test_gemini_embeddings_batch_task_type_and_dimensions():

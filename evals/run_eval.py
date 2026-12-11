@@ -26,7 +26,7 @@ from backend.services.chunker import ENCODING, split_document
 from backend.services.db import connect
 from backend.services.embeddings import embed_documents, embed_query
 from backend.services.generator import stream_answer
-from backend.services.reranker import rerank
+from backend.services.reranker import confidence_gate, rerank
 from backend.services.retriever import fuse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,7 +115,7 @@ def answer(schema: str, mode: str, question: str) -> dict[str, Any]:
             sparse = executor.submit(sparse_search, schema, question)
             settings = get_settings()
             candidates = fuse(dense.result(), sparse.result(), settings.rrf_vector_weight, settings.rrf_keyword_weight, settings.rrf_k)
-        sources = rerank(question, candidates)
+        sources = confidence_gate(rerank(question, candidates))
     text = ''.join(stream_answer(question, sources))
     return {'answer': text, 'sources': sources, 'latency_ms': round((time.perf_counter() - started) * 1000, 2)}
 
@@ -225,7 +225,7 @@ def main() -> None:
                   'config': {'embedding_model': settings.gemini_embedding_model, 'embedding_dimensions': settings.embedding_dimensions, 'chat_model': settings.gemini_chat_model,
                              'judge_model': judge_model, 'reranker_provider': settings.reranker_provider,
                              'reranker_model': (settings.cohere_rerank_model if settings.cohere_api_key.strip() else 'rrf-only') if settings.reranker_provider == 'api' else 'cross-encoder/ms-marco-MiniLM-L-6-v2',
-                             'threshold': settings.rerank_relevance_threshold, 'chunk_max_tokens': settings.chunk_max_tokens,
+                             'threshold': settings.rerank_relevance_threshold, 'min_rerank_score': settings.min_rerank_score, 'min_rrf_score': settings.min_rrf_score, 'chunk_max_tokens': settings.chunk_max_tokens,
                              'rrf_k': settings.rrf_k, 'rrf_vector_weight': settings.rrf_vector_weight, 'rrf_keyword_weight': settings.rrf_keyword_weight},
                   'summary': summary, 'cases': rows}
         args.output.parent.mkdir(parents=True, exist_ok=True)

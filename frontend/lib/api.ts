@@ -3,9 +3,9 @@ export type Source = {
   citation: number; chunk_id: number; document_id: number; chunk_index: number;
   document_title: string; source_type: string; section_heading: string | null;
   page_number: number | null; content: string; char_start: number; char_end: number;
-  rerank_score: number | null; rrf_score?: number; ranking_method?: 'rrf' | 'cross_encoder'; document_metadata: Record<string, unknown>;
+  rerank_score: number | null; rrf_score?: number; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder'; document_metadata: Record<string, unknown>;
 };
-export type Telemetry = { latency_ms: number; cache_hit: boolean; retrieval_ms: number; rerank_ms: number; ranking_method?: 'rrf' | 'cross_encoder' };
+export type Telemetry = { latency_ms: number; cache_hit: boolean; retrieval_ms: number; rerank_ms: number; ranking_method?: 'rrf' | 'rrf_fallback' | 'cross_encoder' };
 export type StreamHandlers = { sources: (sources: Source[]) => void; token: (text: string) => void; meta: (meta: Telemetry) => void; error: (message: string) => void };
 
 function headers(apiKey: string): HeadersInit { return apiKey ? { 'X-API-Key': apiKey } : {}; }
