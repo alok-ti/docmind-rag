@@ -1,16 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, Fragment, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { ArrowDown, ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, CircleHelp, File, FileText, FolderOpen, KeyRound, Library, LoaderCircle, Menu, MessageSquareText, PanelLeftClose, Plus, Search, ShieldCheck, Sparkles, Square, UploadCloud, X, Zap } from 'lucide-react';
-import { getDocuments, streamChat, uploadDocument, type DocumentItem, type Source, type Telemetry } from '../lib/api';
+import { ArrowDown, ArrowRight, ArrowUp, BookOpen, Check, ChevronDown, CircleHelp, Copy, FileText, Filter, KeyRound, Library, LoaderCircle, Menu, PanelLeftClose, Plus, ShieldCheck, Sparkles, Square, UploadCloud, X } from 'lucide-react';
+import { ApiError, getDocuments, streamChat, uploadDocument, type DocumentItem, type HistoryItem, type Source, type Telemetry } from '../lib/api';
+import { PipelineInspector, TelemetryStrip } from './pipeline-inspector';
 
-type Message = { id: string; role: 'user' | 'assistant'; text: string; sources: Source[]; meta?: Telemetry; error?: string; done?: boolean };
+type Message = { id: string; role: 'user' | 'assistant'; text: string; sources: Source[]; meta?: Telemetry; error?: string; done?: boolean; failed?: boolean };
 const starters = [
   { title: 'Incident response', question: 'What should we do in the first 15 minutes of a SEV1 incident?' },
   { title: 'API authentication', question: 'How should production API tokens be rotated?' },
   { title: 'Deployment policy', question: 'What is required before deploying to production?' },
-  { title: 'Billing & SLA', question: 'How can a customer request a service credit?' },
 ];
 const niceTitle = (title: string) => title.replace(/[-_]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 const makeId = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -26,16 +26,19 @@ function CiteText({ children, sources, open }: { children: ReactNode; sources: S
   return <>{children.split(/(\[\d+\])/g).map((part, index) => {
     const match = /^\[(\d+)\]$/.exec(part);
     const source = match && sources.find(s => s.citation === Number(match[1]));
-    return source ? <button className="citation" key={index} onClick={() => open(source)} aria-label={`Open citation ${match![1]}: ${source.document_title}`}>{match![1]} <ArrowRight size={10} /></button> : <span key={index}>{part}</span>;
+    return source ? <button className="citation" key={index} onClick={() => open(source)} aria-label={`Open citation ${match![1]}: ${source.document_title}`}>[{match![1]}] <ArrowRight size={10} /></button> : <span key={index}>{part}</span>;
   })}</>;
 }
 function Answer({ text, sources, open }: { text: string; sources: Source[]; open: (source: Source) => void }) {
   const wrap = (children: ReactNode) => <CiteText sources={sources} open={open}>{children}</CiteText>;
   return <div className="answer-markdown"><ReactMarkdown components={{
-    p: ({ children }) => <p>{Array.isArray(children) ? children.map((c, i) => <span key={i}>{wrap(c)}</span>) : wrap(children)}</p>,
-    li: ({ children }) => <li>{Array.isArray(children) ? children.map((c, i) => <span key={i}>{wrap(c)}</span>) : wrap(children)}</li>,
-    strong: ({ children }) => <strong>{Array.isArray(children) ? children.map((c, i) => <span key={i}>{wrap(c)}</span>) : wrap(children)}</strong>,
-    em: ({ children }) => <em>{Array.isArray(children) ? children.map((c, i) => <span key={i}>{wrap(c)}</span>) : wrap(children)}</em>,
+    p: ({ children }) => <p>{Array.isArray(children) ? children.map((c, i) => <Fragment key={i}>{wrap(c)}</Fragment>) : wrap(children)}</p>,
+    li: ({ children }) => <li>{Array.isArray(children) ? children.map((c, i) => <Fragment key={i}>{wrap(c)}</Fragment>) : wrap(children)}</li>,
+    strong: ({ children }) => <strong>{Array.isArray(children) ? children.map((c, i) => <Fragment key={i}>{wrap(c)}</Fragment>) : wrap(children)}</strong>,
+    em: ({ children }) => <em>{Array.isArray(children) ? children.map((c, i) => <Fragment key={i}>{wrap(c)}</Fragment>) : wrap(children)}</em>,
+    h1: ({ children }) => <h1>{Array.isArray(children) ? children.map((c, i) => <Fragment key={i}>{wrap(c)}</Fragment>) : wrap(children)}</h1>,
+    h2: ({ children }) => <h2>{Array.isArray(children) ? children.map((c, i) => <Fragment key={i}>{wrap(c)}</Fragment>) : wrap(children)}</h2>,
+    h3: ({ children }) => <h3>{Array.isArray(children) ? children.map((c, i) => <Fragment key={i}>{wrap(c)}</Fragment>) : wrap(children)}</h3>,
     a: ({ children }) => <span>{children}</span>,
   }}>{text}</ReactMarkdown></div>;
 }
@@ -43,6 +46,9 @@ function Answer({ text, sources, open }: { text: string; sources: Source[]; open
 export default function Workspace() {
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [documentsLoading, setDocumentsLoading] = useState(true);
+  const [waking, setWaking] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [toast, setToast] = useState('');
   const [libraryError, setLibraryError] = useState('');
   const [chatError, setChatError] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -62,15 +68,46 @@ export default function Workspace() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const loadAbort = useRef<AbortController | null>(null);
+  const excerptRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { const saved = sessionStorage.getItem('docmind-api-key') || ''; setApiKey(saved); setKeyDraft(saved); setReady(true); return () => { aborter.current?.abort(); }; }, []);
+  useEffect(() => { const saved = sessionStorage.getItem('docmind-api-key') || ''; setApiKey(saved); setKeyDraft(saved); setReady(true); return () => { aborter.current?.abort(); loadAbort.current?.abort(); }; }, []);
   const refreshDocuments = useCallback(async () => {
-    setDocumentsLoading(true); setLibraryError('');
-    try { setDocuments(await getDocuments(apiKey)); }
-    catch (error) { setLibraryError(error instanceof Error ? error.message : 'Could not load documents.'); }
-    finally { setDocumentsLoading(false); }
+    loadAbort.current?.abort();
+    const controller = new AbortController(); loadAbort.current = controller;
+    setDocumentsLoading(true); setLibraryError(''); setWaking(false);
+    const wakeTimer = window.setTimeout(() => { if (!controller.signal.aborted) setWaking(true); }, 3000);
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const request = new AbortController();
+        const cancel = () => request.abort();
+        controller.signal.addEventListener('abort', cancel, { once: true });
+        const timeout = window.setTimeout(cancel, 15000);
+        try {
+          const result = await getDocuments(apiKey, request.signal);
+          if (controller.signal.aborted) return;
+          setDocuments(result);
+          return;
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          if (attempt === 2 || (error instanceof ApiError && error.status < 500 && error.status !== 408)) throw error;
+          await new Promise<void>(resolve => window.setTimeout(resolve, 1000 * (attempt + 1)));
+          if (controller.signal.aborted) return;
+        } finally {
+          window.clearTimeout(timeout);
+          controller.signal.removeEventListener('abort', cancel);
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setLibraryError(error instanceof ApiError ? error.message : 'Could not connect to the document library. Please try again.');
+    } finally {
+      window.clearTimeout(wakeTimer);
+      if (loadAbort.current === controller) { loadAbort.current = null; setDocumentsLoading(false); setWaking(false); }
+    }
   }, [apiKey]);
-  useEffect(() => { if (ready) void refreshDocuments(); }, [ready, refreshDocuments]);
+  useEffect(() => { if (ready) void refreshDocuments(); return () => { loadAbort.current?.abort(); }; }, [ready, refreshDocuments]);
+  useEffect(() => { if (!toast) return; const timeout = window.setTimeout(() => setToast(''), 3500); return () => window.clearTimeout(timeout); }, [toast]);
+  useEffect(() => { if (!source) return; const timeout = window.setTimeout(() => excerptRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 260); return () => window.clearTimeout(timeout); }, [source]);
   useEffect(() => { if (follow.current && scrollRef.current) scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'auto' }); }, [messages, busy]);
 
   const upload = async (file?: File) => {
@@ -78,8 +115,8 @@ export default function Workspace() {
     if (!/\.(pdf|md|txt)$/i.test(file.name)) { setLibraryError('Please upload a PDF, Markdown, or text file.'); if (fileInput.current) fileInput.current.value = ''; return; }
     if (file.size > 20 * 1024 * 1024) { setLibraryError('This file exceeds the 20 MiB upload limit.'); if (fileInput.current) fileInput.current.value = ''; return; }
     setUploading(true); setLibraryError('');
-    try { await uploadDocument(file, apiKey); await refreshDocuments(); }
-    catch (error) { setLibraryError(error instanceof Error ? error.message : 'Upload failed. Please try again.'); }
+    try { await uploadDocument(file, apiKey); setToast(`${file.name} indexed successfully`); await refreshDocuments(); }
+    catch (error) { const message = error instanceof Error ? error.message : 'Upload failed. Please try again.'; setLibraryError(message); setToast('Upload failed'); }
     finally { setUploading(false); if (fileInput.current) fileInput.current.value = ''; }
   };
   const send = async (question: string) => {
@@ -87,20 +124,26 @@ export default function Workspace() {
     if (!trimmed || busy) return;
     if (trimmed.length > 2000) { setChatError('Questions must be 2,000 characters or fewer.'); return; }
     setQuery(''); setChatError(''); setMobileLibrary(false); setSource(null); setBusy(true); follow.current = true; setShowScroll(false);
+    const history: HistoryItem[] = messages.flatMap((message, index) => {
+      if (message.role !== 'user') return [];
+      const reply = messages[index + 1];
+      if (!reply || reply.role !== 'assistant' || !reply.done || reply.failed || !reply.text.trim()) return [];
+      return [{ role: 'user' as const, content: message.text.slice(0, 2000) }, { role: 'assistant' as const, content: reply.text.slice(0, 2000) }];
+    }).slice(-6);
     const id = makeId();
     setMessages(prev => [...prev, { id: makeId(), role: 'user', text: trimmed, sources: [] }, { id, role: 'assistant', text: '', sources: [] }]);
     const controller = new AbortController(); aborter.current = controller;
     const update = (patch: Partial<Message> | ((message: Message) => Partial<Message>)) => setMessages(prev => prev.map(m => m.id === id ? { ...m, ...(typeof patch === 'function' ? patch(m) : patch) } : m));
     try {
-      await streamChat(trimmed, apiKey, {
+      await streamChat({ query: trimmed, ...(selectedIds.length ? { document_ids: selectedIds } : {}), ...(history.length ? { history } : {}) }, apiKey, {
         sources: sources => update({ sources }),
         token: token => update(m => ({ text: m.text + token })),
         meta: meta => update({ meta }),
-        error: message => update({ error: message }),
+        error: message => update({ error: message, failed: true }),
       }, controller.signal);
     } catch (error) {
-      if (controller.signal.aborted) update({ error: 'Response stopped.' });
-      else update({ error: error instanceof Error ? error.message : 'Something went wrong. Please try again.' });
+      if (controller.signal.aborted) update({ error: 'Response stopped.', failed: true });
+      else update({ error: error instanceof Error ? error.message : 'Something went wrong. Please try again.', failed: true });
     } finally {
       update({ done: true });
       if (aborter.current === controller) { aborter.current = null; setBusy(false); }
@@ -115,6 +158,11 @@ export default function Workspace() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   });
+  const copyExcerpt = async () => {
+    if (!source) return;
+    try { await navigator.clipboard.writeText(source.content); setToast('Excerpt copied to clipboard'); }
+    catch { setToast('Unable to copy excerpt. Please select and copy the text.'); }
+  };
   const saveKey = () => { const value = keyDraft.trim(); sessionStorage.setItem('docmind-api-key', value); setApiKey(value); setKeyOpen(false); };
 
   return <main className="workspace">
@@ -125,15 +173,17 @@ export default function Workspace() {
       <div className="sidebar-scroll">
         <div className="side-label"><span>YOUR LIBRARY</span><span className="library-count">{documentsLoading ? '–' : documents.length}</span></div>
         <div className="library-intro"><div className="library-icon"><Library size={15} /></div><div><strong>Indexed documents</strong><p>Your knowledge base</p></div><ChevronDown size={14} className="library-chevron" /></div>
-        {libraryError && <Banner message={libraryError} close={() => setLibraryError('')} />}
+        {libraryError && <><Banner message={libraryError} close={() => setLibraryError('')} /><button className="library-retry" onClick={() => void refreshDocuments()}>Retry connection <ArrowRight size={12} /></button></>}
+        {waking && <div className="waking-status" role="status"><LoaderCircle size={13} className="animate-spin" /> Waking up backend server... <small>Retrying if needed</small></div>}
         <div className="document-list">
-          {documentsLoading ? [1, 2, 3, 4].map(i => <div className="doc-skeleton" key={i}><span /><div><b /><i /></div></div>) : documents.length ? documents.map(doc => <div className="document-item" key={doc.id} title={doc.title}><FileText size={15} /><div><span>{niceTitle(doc.title)}</span><small>{doc.chunk_count} {doc.chunk_count === 1 ? 'chunk' : 'chunks'}</small></div></div>) : <div className="empty-library">No documents indexed yet.<br />Add one below to get started.</div>}
+          {!documentsLoading && !libraryError && documents.length > 0 && <button className={`all-documents ${selectedIds.length === 0 ? 'all-documents-active' : ''}`} onClick={() => setSelectedIds([])}><span className="all-doc-icon"><Library size={13} /></span> All Documents <span>{selectedIds.length === 0 ? 'ACTIVE' : 'CLEAR FILTER'}</span></button>}
+          {documentsLoading ? [1, 2, 3, 4].map(i => <div className="doc-skeleton" key={i}><span /><div><b /><i /></div></div>) : documents.length ? documents.map(doc => <label className={`document-item document-select ${selectedIds.includes(doc.id) ? 'document-selected' : ''}`} key={doc.id} title={doc.title}><input type="checkbox" checked={selectedIds.includes(doc.id)} disabled={!selectedIds.includes(doc.id) && selectedIds.length >= 100} onChange={e => setSelectedIds(prev => e.target.checked ? [...prev, doc.id] : prev.filter(id => id !== doc.id))} aria-label={`Search ${niceTitle(doc.title)}`} /><FileText size={15} /><div><span>{niceTitle(doc.title)}</span><small>{doc.chunk_count} {doc.chunk_count === 1 ? 'chunk' : 'chunks'}</small></div></label>) : !libraryError && <div className="empty-library">No documents indexed yet.<br />Add one below to get started.</div>}
         </div>
         <div className={`upload-zone ${dragging ? 'upload-zone-active' : ''}`} onDragOver={e => { e.preventDefault(); setDragging(true); }} onDragLeave={e => { e.preventDefault(); setDragging(false); }} onDrop={e => { e.preventDefault(); setDragging(false); void upload(e.dataTransfer.files[0]); }}>
           <input ref={fileInput} type="file" accept=".pdf,.md,.txt" className="sr-only" onChange={e => void upload(e.target.files?.[0])} />
           <button onClick={() => fileInput.current?.click()} disabled={uploading} aria-label="Upload a document">
             {uploading ? <LoaderCircle size={17} className="animate-spin" /> : <UploadCloud size={17} />}
-            <span>{uploading ? 'Indexing document…' : <><strong>Click to upload</strong> or drag & drop</>}</span><small>PDF, MD or TXT · up to 20 MB</small>
+            <span>{uploading ? 'Uploading & indexing…' : <><strong>Click to upload</strong> or drag & drop</>}</span><small>PDF, MD or TXT · up to 20 MB</small>
           </button>
         </div>
         <div className="side-label prompts-label"><span>TRY ASKING</span><Sparkles size={13} /></div>
@@ -155,16 +205,17 @@ export default function Workspace() {
         </div> : <div className="conversation"><div className="conversation-kicker"><span /> CONVERSATION <span className="conversation-line" /></div>{messages.map(message => <div className={`message ${message.role}`} key={message.id}>
           <div className={`message-avatar ${message.role === 'assistant' ? 'assistant-avatar' : 'user-avatar'}`}>{message.role === 'assistant' ? <Logo small /> : 'Y'}</div>
           <div className="message-content"><div className="message-heading"><strong>{message.role === 'assistant' ? 'DocMind' : 'You'}</strong>{message.role === 'assistant' && <span>AI ASSISTANT</span>}</div>
-            {message.role === 'user' ? <p className="user-text">{message.text}</p> : <>{!message.text && !message.done && !message.error ? <div className="answer-skeleton"><div /><div /><div /><span><LoaderCircle size={12} className="animate-spin" /> Searching your knowledge base</span></div> : <Answer text={message.text} sources={message.sources} open={setSource} />}{message.error && <Banner message={message.error} close={() => setMessages(prev => prev.map(m => m.id === message.id ? { ...m, error: undefined } : m))} />}{message.meta && <div className="telemetry"><Zap size={12} /><span>{(message.meta.latency_ms / 1000).toFixed(2)}s</span><i /> <span>{(message.meta.ranking_method ?? message.sources[0]?.ranking_method ?? '').startsWith('rrf') ? 'Hybrid + RRF' : 'Hybrid + Rerank'}</span><i /><span>Cache {message.meta.cache_hit ? 'Hit' : 'Miss'}</span><i /><span>{message.sources.length} {message.sources.length === 1 ? 'source' : 'sources'}</span></div>}{message.sources.length > 0 && message.done && <div className="source-links"><span>RETRIEVED SOURCES</span>{message.sources.map(s => <button key={s.citation} onClick={() => setSource(s)}><FileText size={12} /> {niceTitle(s.document_title)} <span>{s.citation}</span></button>)}</div>}</>}
+            {message.role === 'user' ? <p className="user-text">{message.text}</p> : <>{!message.text && !message.done && !message.error ? <div className="answer-skeleton"><div /><div /><div /><span><LoaderCircle size={12} className="animate-spin" /> Searching your knowledge base</span></div> : <Answer text={message.text} sources={message.sources} open={setSource} />}{message.error && <Banner message={message.error} close={() => setMessages(prev => prev.map(m => m.id === message.id ? { ...m, error: undefined } : m))} />}{message.meta && <TelemetryStrip meta={message.meta} sourceCount={message.sources.length} />}{(message.done || message.sources.length > 0) && <PipelineInspector sources={message.sources} meta={message.meta} open={setSource} />}</>}
           </div></div>)}</div>}
       </div>
       {showScroll && <button className="scroll-bottom" onClick={() => { follow.current = true; scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' }); }} aria-label="Scroll to latest message"><ArrowDown size={16} /></button>}
-      <div className="composer-area">{chatError && <Banner message={chatError} close={() => setChatError('')} />}<form className="composer" onSubmit={e => { e.preventDefault(); void send(query); }}><div className="composer-input"><textarea ref={inputRef} rows={1} maxLength={2000} value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(query); } }} placeholder="Ask anything about your documents..." aria-label="Ask a question" /><button type={busy ? 'button' : 'submit'} onClick={busy ? () => aborter.current?.abort() : undefined} disabled={!busy && !query.trim()} className="send-button" aria-label={busy ? 'Stop response' : 'Send question'}>{busy ? <Square size={15} fill="currentColor" /> : <ArrowUp size={19} />}</button></div><div className="composer-bottom"><span><Sparkles size={13} /> Grounded in your documents</span><span><kbd>↵</kbd> to send <span className="composer-shift">· &nbsp; <kbd>shift ↵</kbd> for new line</span></span></div></form><div className="disclaimer"><ShieldCheck size={12} /> Answers are AI-generated. Check cited sources for accuracy.</div></div>
+      <div className="composer-area">{selectedIds.length > 0 && <div className="active-filter"><Filter size={12} /><span>Searching {selectedIds.length} selected {selectedIds.length === 1 ? 'document' : 'documents'}</span><button onClick={() => setSelectedIds([])} aria-label="Clear document filter"><X size={13} /></button></div>}{chatError && <Banner message={chatError} close={() => setChatError('')} />}<form className="composer" onSubmit={e => { e.preventDefault(); void send(query); }}><div className="composer-input"><textarea ref={inputRef} rows={1} maxLength={2000} value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(query); } }} placeholder="Ask anything about your documents..." aria-label="Ask a question" /><button type={busy ? 'button' : 'submit'} onClick={busy ? () => aborter.current?.abort() : undefined} disabled={!busy && !query.trim()} className="send-button" aria-label={busy ? 'Stop response' : 'Send question'}>{busy ? <Square size={15} fill="currentColor" /> : <ArrowUp size={19} />}</button></div><div className="composer-bottom"><span><Sparkles size={13} /> Grounded in your documents</span><span><kbd>↵</kbd> to send <span className="composer-shift">· &nbsp; <kbd>shift ↵</kbd> for new line</span></span></div></form><div className="disclaimer"><ShieldCheck size={12} /> Answers are AI-generated. Check cited sources for accuracy.</div></div>
     </section>
 
     <aside className={`source-panel ${source ? 'source-panel-open' : ''}`} aria-label="Source preview" aria-hidden={!source}>
-      {source && <><div className="source-top"><div><div className="source-overline">THE DETAILS</div><h2>Source preview</h2></div><button className="icon-button" onClick={() => setSource(null)} aria-label="Close source preview"><X size={19} /></button></div><div className="source-body"><div className="source-badge"><BookOpen size={13} /> SOURCE {String(source.citation).padStart(2, '0')}</div><div className="source-file-icon"><FileText size={23} /></div><h3>{niceTitle(source.document_title)}</h3><div className="source-description">The document excerpt used to inform this answer.</div><div className="source-stats"><div><span>SECTION</span><strong>{source.section_heading || 'Untitled section'}</strong></div><div><span>{source.ranking_method?.startsWith('rrf') ? 'RRF SCORE' : 'RELEVANCE SCORE'}</span><strong>{source.ranking_method?.startsWith('rrf') ? (source.rrf_score?.toFixed(4) ?? '—') : (source.rerank_score != null && Number.isFinite(source.rerank_score) ? source.rerank_score.toFixed(3) : '—')}</strong></div>{source.page_number && <div><span>PAGE</span><strong>{source.page_number}</strong></div>}</div><div className="excerpt-label"><span>EXACT CITED EXCERPT</span><span>CHUNK {source.chunk_index + 1}</span></div><div className="excerpt"><mark>{source.content}</mark></div><div className="offset-note"><Check size={14} /> <span>Characters {source.char_start}–{source.char_end} in extracted text. Surrounding document text is not available from the current API.</span></div></div><div className="source-footer"><ShieldCheck size={15} /><span>Review the source to verify the answer.</span></div></>}
+      {source && <><div className="source-top"><div><div className="source-overline">THE DETAILS</div><h2>Source preview</h2></div><button className="icon-button" onClick={() => setSource(null)} aria-label="Close source preview"><X size={19} /></button></div><div className="source-body"><div className="source-badge"><BookOpen size={13} /> SOURCE {String(source.citation).padStart(2, '0')}</div><div className="source-file-icon"><FileText size={23} /></div><h3>{niceTitle(source.document_title)}</h3><div className="source-description">The document excerpt used to inform this answer.</div><div className="source-stats"><div><span>SECTION</span><strong>{source.section_heading || 'Untitled section'}</strong></div><div><span>DENSE SIMILARITY</span><strong>{source.similarity != null && Number.isFinite(source.similarity) ? source.similarity.toFixed(3) : '—'}</strong></div><div><span>RRF SCORE</span><strong>{source.rrf_score != null && Number.isFinite(source.rrf_score) ? source.rrf_score.toFixed(4) : '—'}</strong></div><div><span>RERANK SCORE</span><strong>{source.rerank_score != null && Number.isFinite(source.rerank_score) ? source.rerank_score.toFixed(3) : (source.ranking_method?.startsWith('rrf') ? 'Not reranked' : '—')}</strong></div>{source.page_number && <div><span>PAGE</span><strong>{source.page_number}</strong></div>}</div><div className="excerpt-label"><span>EXACT CITED EXCERPT</span><button className="copy-excerpt" onClick={() => void copyExcerpt()}><Copy size={12} /> Copy excerpt</button></div><div className="excerpt" ref={excerptRef}><mark>{source.content}</mark></div><div className="offset-note"><Check size={14} /> <span>chars {source.char_start}–{source.char_end} in extracted text. Surrounding document text is not available from the current API.</span></div></div><div className="source-footer"><ShieldCheck size={15} /><span>Review the source to verify the answer.</span></div></>}
     </aside>
+    {toast && <div className="toast" role="status">{toast.toLowerCase().includes('fail') || toast.toLowerCase().includes('unable') ? <CircleHelp size={15} /> : <Check size={15} />}{toast}<button onClick={() => setToast('')} aria-label="Dismiss notification"><X size={14} /></button></div>}
     {source && <button className="source-scrim" aria-label="Close source preview" onClick={() => setSource(null)} />}
   </main>;
 }

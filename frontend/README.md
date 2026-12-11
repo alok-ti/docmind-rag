@@ -27,3 +27,13 @@ Demo mode needs no key. If the backend has `PUBLIC_DEMO_MODE=false`, open **Work
 The drawer highlights the entire exact retrieved chunk, with its extracted-text offsets. The existing backend does not return the full document or surrounding context, so the UI cannot show or reconstruct surrounding text. A retrieved chunk is evidence to inspect, not proof that a streamed claim is supported. Model answers and citations may be inaccurate.
 
 Run `npm run build` to compile and type-check the production build. Backend API access is required for a working library, uploads and chat; API and model credentials must be configured separately.
+
+## Document intelligence workspace
+
+- Select one or more library checkboxes to scope subsequent questions; **All Documents** clears the filter. The UI sends up to 100 selected IDs and includes up to six recent successful conversation messages in follow-up requests. **New conversation** clears the conversation and its history.
+- Expand **Inspect Retrieval Pipeline** on an assistant message for the sources returned by the API, their raw scores and any rewritten query. Bars are relative absolute magnitudes within that response, not calibrated confidence or probabilities. The API returns the final selected sources, not every pre-rerank candidate.
+- Citation pills open the exact returned chunk; copy uses the browser clipboard API, which requires a secure context or localhost. Source offsets are into extracted text, not the original PDF bytes.
+- A slow library request shows a waking indicator after three seconds; timed-out and server/network failures are retried automatically before a retryable error appears. Upload responses are synchronous, so the combined upload/indexing indicator remains visible until the backend completes both steps.
+- The checked-in backend does not currently expose `DELETE /api/v1/documents/{id}`. No delete control is shown until that endpoint is available.
+
+For Vercel, set the project root to `frontend` and set **`NEXT_PUBLIC_API_URL`** to the backend's public HTTPS origin, for example `https://docmind-api.example.com` (no `/api` suffix or credentials). Next.js uses it at build time for the same-origin API rewrite; redeploy after changing it. Run `npm test` for the frontend stream/parser and inspector tests.
