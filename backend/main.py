@@ -92,6 +92,13 @@ def health():
     ok = checks['postgres'] == 'ok' and checks['redis'] == 'ok' and checks['pgvector'] not in ('missing', 'unavailable')
     return JSONResponse(status_code=200 if ok else 503, content={'status': 'ok' if ok else 'unhealthy', 'checks': checks})
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # ya apna exact Vercel URL, e.g. ["https://docmind.vercel.app"]
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 @app.get('/api/v1/documents')
 def documents():
