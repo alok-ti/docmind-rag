@@ -160,3 +160,33 @@ def test_gemini_streaming_yields_provider_deltas():
         assert list(stream_answer('q', [{'content': 'a'}])) == ['Hello ', '[1]']
     assert calls[0]['model'] == 'model'
     assert 'Question: q' in calls[0]['contents']
+
+
+def test_default_gemini_embedding_model_and_768_dimensions(monkeypatch):
+    from types import SimpleNamespace
+    from backend.config import Settings
+    from backend.services.embeddings import embed_query
+
+    monkeypatch.delenv('GEMINI_EMBEDDING_MODEL', raising=False)
+    monkeypatch.delenv('EMBEDDING_DIMENSIONS', raising=False)
+    settings = Settings(_env_file=None, gemini_api_key='test')
+    assert settings.gemini_embedding_model == 'gemini-embedding-001'
+    assert settings.embedding_dimensions == 768
+    calls = []
+
+    class Client:
+        def __init__(self, api_key):
+            self.models = self
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            pass
+        def embed_content(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0] * 768)])
+
+    with patch('backend.services.embeddings.get_settings', return_value=settings), patch('backend.services.embeddings.genai.Client', Client):
+        assert len(embed_query('query')) == 768
+    assert calls[0]['model'] == 'gemini-embedding-001'
+    assert calls[0]['config'].output_dimensionality == 768
+    assert calls[0]['config'].task_type == 'RETRIEVAL_QUERY'
