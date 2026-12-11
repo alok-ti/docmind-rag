@@ -27,6 +27,7 @@ def open_pool() -> None:
             # Serialize idempotent DDL between simultaneously starting workers.
             cur.execute('SELECT pg_advisory_xact_lock(%s)', (244810998103,))
             cur.execute((Path(__file__).resolve().parents[1] / 'schema.sql').read_text())
+            cur.execute('DELETE FROM documents WHERE expires_at IS NOT NULL AND expires_at < NOW()')
         _pool = pool
     except BaseException:
         pool.close()

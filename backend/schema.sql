@@ -27,3 +27,17 @@ CREATE INDEX IF NOT EXISTS chunks_context_search_vector_gin ON chunks USING gin 
 CREATE INDEX IF NOT EXISTS chunks_search_vector_gin ON chunks USING gin (search_vector);
 CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS chunks_document_id_idx ON chunks (document_id);
+
+-- Session-owned uploads are temporary; legacy NULL-session documents remain shared.
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS session_id TEXT;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS is_sample BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS documents_session_hash_idx ON documents (session_id, content_hash);
+CREATE INDEX IF NOT EXISTS documents_expires_idx ON documents (expires_at);
+-- Transactional fallback ensures cache versions survive Redis outages and evictions.
+CREATE TABLE IF NOT EXISTS document_cache_epochs (
+    scope text PRIMARY KEY,
+    epoch bigint NOT NULL DEFAULT 0,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);

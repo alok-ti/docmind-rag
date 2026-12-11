@@ -42,7 +42,7 @@ def events(text):
 def test_stream_and_cache_hit():
     source = {**row(7), 'document_title': 'Guide', 'rerank_score': 0.9}
     with patch('backend.services.gateway.check_limit', return_value=(True, 0)), \
-         patch('backend.main.cache.get_context', return_value=([source], 'key')), \
+         patch('backend.main.cache.get_context', return_value=([source], 'key')), patch('backend.main.cached_sources_visible', return_value=True), \
          patch('backend.main.retrieve') as retrieve, \
          patch('backend.main.stream_answer', return_value=iter(['Fact ', '[1].'])):
         response = TestClient(app).post('/api/v1/chat/stream', json={'query': 'hello'})
@@ -97,7 +97,7 @@ def test_stream_reports_generation_error():
         raise RuntimeError('provider failure')
 
     with patch('backend.services.gateway.check_limit', return_value=(True, 0)), \
-         patch('backend.main.cache.get_context', return_value=([{**row(1), 'rerank_score': 0.9}], 'key')), \
+         patch('backend.main.cache.get_context', return_value=([{**row(1), 'rerank_score': 0.9}], 'key')), patch('backend.main.cached_sources_visible', return_value=True), \
          patch('backend.main.stream_answer', side_effect=broken):
         response = TestClient(app).post('/api/v1/chat/stream', json={'query': 'hello'})
     assert [name for name, _ in events(response.text)] == ['sources', 'token', 'error', 'meta']

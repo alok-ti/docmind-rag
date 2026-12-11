@@ -5,6 +5,7 @@ __pycache__/
 *.py[cod]
 node_modules/
 .next/
+.next-dev/
 frontend/.env.local
 *.tsbuildinfo
 evals/results.json

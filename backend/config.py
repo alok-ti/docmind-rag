@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     cache_ttl_seconds: int = Field(default=300, ge=1)
     rate_limit_requests: int = Field(default=60, ge=1)
     rate_limit_window_seconds: int = Field(default=60, ge=1)
+    rate_limit_chat_per_hour: int = Field(default=30, ge=1)
+    rate_limit_ingest_per_hour: int = Field(default=10, ge=1)
+    max_upload_size_mb: int = Field(default=5, ge=1, le=100)
+    admin_api_key: str = ''
     public_demo_mode: bool = True
     docmind_api_key: str = ''
     jwt_secret: str = ''

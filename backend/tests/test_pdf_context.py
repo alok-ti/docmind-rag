@@ -75,14 +75,15 @@ def test_ingestion_embeds_context_but_stores_raw():
     @contextmanager
     def connection(): yield Conn()
     vectors = [[1.0] * 768]
-    with patch('backend.services.ingestion.contextualize', return_value=['situated context']), \
+    with patch('backend.services.ingestion.find_duplicate', return_value=None), patch('backend.services.ingestion.insights', return_value={}), \
+         patch('backend.services.ingestion.contextualize', return_value=['situated context']), \
          patch('backend.services.ingestion.embed_documents', return_value=vectors) as embed, \
          patch('backend.services.ingestion.connect', connection), \
          patch('backend.services.cache.invalidate'):
-        result = ingest('doc.md', b'# Title\n\nSome text.')
+        result = ingest('doc.md', b'# Title\n\nSome text.', 'test-session')
     assert result['chunks'] == 1
     assert embed.call_args.args[0][0].startswith('situated context\n\n')
-    insert = calls[1]
+    insert = next(call for call in calls if call[0] == 'chunks')
     assert 'context_prefix' in insert[1]
     assert insert[2][0][4] == '# Title\n\nSome text.'
     assert insert[2][0][-1] == 'situated context'
@@ -121,10 +122,11 @@ def test_ingestion_continues_if_context_service_itself_raises():
         def cursor(self): return Cursor()
     @contextmanager
     def connection(): yield Conn()
-    with patch('backend.services.ingestion.contextualize', side_effect=RuntimeError('provider failure')), \
+    with patch('backend.services.ingestion.find_duplicate', return_value=None), patch('backend.services.ingestion.insights', return_value={}), \
+         patch('backend.services.ingestion.contextualize', side_effect=RuntimeError('provider failure')), \
          patch('backend.services.ingestion.embed_documents', return_value=[[1.0] * 768]) as embed, \
          patch('backend.services.ingestion.connect', connection), patch('backend.services.cache.invalidate'):
-        assert ingest('doc.md', b'# Title\n\nRaw text.')['chunks'] == 1
+        assert ingest('doc.md', b'# Title\n\nRaw text.', 'test-session')['chunks'] == 1
     assert embed.call_args.args[0] == ['# Title\n\nRaw text.']
 
 
