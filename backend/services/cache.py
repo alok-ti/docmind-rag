@@ -25,19 +25,19 @@ def normalize_query(query: str) -> str:
     return re.sub(r'\s+', ' ', query).strip()
 
 
-def key(query: str, version: str) -> str:
+def key(query: str, version: str, document_ids: list[int] | None = None) -> str:
     s = get_settings()
-    material = json.dumps([normalize_query(query), version, s.gemini_embedding_model, s.embedding_dimensions, s.reranker_provider, bool(s.cohere_api_key.strip()),
+    material = json.dumps(['v2', normalize_query(query), sorted(set(document_ids or [])), version, s.gemini_embedding_model, s.embedding_dimensions, s.reranker_provider, bool(s.cohere_api_key.strip()),
                            s.cohere_rerank_model, s.rerank_relevance_threshold, s.rrf_vector_weight,
                            s.rrf_keyword_weight, s.rrf_k], ensure_ascii=False)
     return 'docmind:context:' + hashlib.sha256(material.encode()).hexdigest()
 
 
-def get_context(query: str) -> tuple[list[Candidate] | None, str | None]:
+def get_context(query: str, document_ids: list[int] | None = None) -> tuple[list[Candidate] | None, str | None]:
     try:
         with client() as r:
             version = r.get(VERSION_KEY) or '0'
-            cache_key = key(query, version)
+            cache_key = key(query, version, document_ids)
             value = r.get(cache_key)
             return (json.loads(value) if value is not None else None), cache_key
     except (RedisError, ValueError):

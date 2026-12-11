@@ -1,11 +1,55 @@
+"""Pooled PostgreSQL connections for the API, with standalone CLI compatibility."""
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
 import psycopg
+from psycopg_pool import ConnectionPool
 from redis import Redis
 
 from backend.config import get_settings
 
+_pool: ConnectionPool | None = None
 
-def connect():
-    return psycopg.connect(get_settings().database_url, connect_timeout=5)
+
+def open_pool() -> None:
+    global _pool
+    settings = get_settings()
+    if settings.db_pool_min_size > settings.db_pool_max_size:
+        raise ValueError('DB_POOL_MIN_SIZE must be <= DB_POOL_MAX_SIZE')
+    pool = ConnectionPool(conninfo=settings.database_url, min_size=settings.db_pool_min_size,
+                          max_size=settings.db_pool_max_size, kwargs={'connect_timeout': 5, 'prepare_threshold': None},
+                          check=ConnectionPool.check_connection, open=False, timeout=15,
+                          max_idle=300, max_lifetime=1800, reconnect_timeout=300)
+    try:
+        pool.open(wait=True, timeout=30)
+        with pool.connection() as conn, conn.cursor() as cur:
+            # Serialize idempotent DDL between simultaneously starting workers.
+            cur.execute('SELECT pg_advisory_xact_lock(%s)', (244810998103,))
+            cur.execute((Path(__file__).resolve().parents[1] / 'schema.sql').read_text())
+        _pool = pool
+    except BaseException:
+        pool.close()
+        raise
+
+
+def close_pool() -> None:
+    global _pool
+    pool, _pool = _pool, None
+    if pool is not None:
+        pool.close()
+
+
+@contextmanager
+def connect() -> Iterator[psycopg.Connection]:
+    if _pool is not None:
+        # Pool connection context commits/rolls back before returning the connection.
+        with _pool.connection() as conn:
+            yield conn
+    else:
+        # Seed/eval scripts do not run FastAPI lifespan; preserve their CLI behavior.
+        with psycopg.connect(get_settings().database_url, connect_timeout=5) as conn:
+            yield conn
 
 
 def health_check() -> dict:

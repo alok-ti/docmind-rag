@@ -11,13 +11,18 @@ class Settings(BaseSettings):
     redis_url: str = 'redis://localhost:6379/0'
     gemini_api_key: str = ''
     gemini_embedding_model: str = 'gemini-embedding-001'
-    gemini_chat_model: str = "gemini-3.5-flash-lite"
+    gemini_chat_model: str = 'gemini-3.5-flash-lite'
     embedding_dimensions: int = Field(default=768, ge=1, le=2000)
     chunk_max_tokens: int = Field(default=500, ge=16, le=8000)
     reranker_provider: Literal['local', 'api'] = 'api'
     cohere_api_key: str = ''
     cohere_rerank_model: str = 'rerank-v3.5'
     rerank_relevance_threshold: float = 0.1
+    min_rerank_score: float = 0.20
+    min_rrf_score: float = Field(default=0.02, ge=0)
+    cors_origins: str = '*'
+    db_pool_min_size: int = Field(default=1, ge=1)
+    db_pool_max_size: int = Field(default=10, ge=1)
     rrf_vector_weight: float = Field(default=1.0, ge=0)
     rrf_keyword_weight: float = Field(default=1.0, ge=0)
     rrf_k: int = Field(default=60, ge=1)
