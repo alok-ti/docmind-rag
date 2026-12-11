@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     redis_url: str = 'redis://localhost:6379/0'
     gemini_api_key: str = ''
     gemini_embedding_model: str = 'gemini-embedding-001'
-    gemini_chat_model: str = 'gemini-2.5-flash'
+    gemini_chat_model: str = "gemini-3.5-flash-lite"
     embedding_dimensions: int = Field(default=768, ge=1, le=2000)
     chunk_max_tokens: int = Field(default=500, ge=16, le=8000)
     reranker_provider: Literal['local', 'api'] = 'api'
